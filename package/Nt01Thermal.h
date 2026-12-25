@@ -16,8 +16,9 @@ enum {
     NT01_TSENS_CTRL_ENABLE = 1u << 0,
     NT01_TSENS_CTRL_SENSOR_SHIFT = 3u,
     NT01_TSENS_READ_TRIES = 3u,
-    NT01_TEMP_NONE_DC = (-32768),
 };
+
+#define NT01_TEMP_NONE_DC (-32768)
 
 enum Nt01ThermalGroup {
     NT01_TG_CPU_D0 = 0,  // cpu0-1 (A520):      tsens1[4..5]

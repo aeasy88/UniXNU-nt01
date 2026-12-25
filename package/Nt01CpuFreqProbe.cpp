@@ -19,13 +19,15 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSNumber.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
-#include <sys/errno.h>
-#include <sys/sysctl.h>
 #include <string.h>
 #include "Nt01Hardware.h"
 #include "Nt01PowerPolicy.h"
@@ -484,10 +486,11 @@ void governorThread(void *, wait_result_t) {
             }
         }
         const int mode = __atomic_load_n(&gPowerMode, __ATOMIC_RELAXED);
-        const Nt01Power::Policy &policy = Nt01Power::kPolicies[Nt01Power::valid(mode) ? mode : Nt01Power::Balanced];
-        const Nt01Power::ThermalEnvelope &env = Nt01Power::thermalEnvelope(mode);
-        if (lastMode != mode) {
-            lastMode = mode;
+        const int validMode = Nt01Power::valid(mode) ? mode : Nt01Power::Balanced;
+        const Nt01Power::Policy &policy = Nt01Power::kPolicies[validMode];
+        const Nt01Power::ThermalEnvelope &env = Nt01Power::thermalEnvelope(validMode);
+        if (lastMode != validMode) {
+            lastMode = validMode;
             nanoseconds_to_absolutetime(static_cast<uint64_t>(policy.interactionMs) * 1000000ULL, &interactionAbs);
         }
         governorWait(fastPoll ? 8u : policy.idleCpuMs, lastT);
@@ -556,7 +559,7 @@ void governorThread(void *, wait_result_t) {
             if (interacting) {
                 while (want + 1u < l.count && l.khz[want] < policy.cpuFloorKHz[d]) ++want;
             }
-            const unsigned peerFloor = activity[d].update(mode, d, busy[d], hotDomain, domCooling);
+            const unsigned peerFloor = activity[d].update(validMode, d, busy[d], hotDomain, domCooling);
             uint32_t cap = globalCap ? globalCap[d] : l.khz[l.count - 1u];
             if (domDc != NT01_TEMP_NONE_DC && domDc >= env.cpuHotDc && cap > Nt01Power::kHotCapKHz[d]) {
                 cap = Nt01Power::kHotCapKHz[d];

@@ -5,9 +5,9 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <sys/sysctl.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
-#include <sys/sysctl.h>
 #include "Nt01Thermal.h"
 
 extern "C" {

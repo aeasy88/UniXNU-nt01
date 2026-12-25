@@ -3,16 +3,23 @@
 // watchdog keeper, and SPMI SDAM reboot-to-bootloader sysctl (kern.nt01_reboot_bootloader).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
 #include <string.h>
 #include "Nt01BootResetCore.h"
 
-extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
-extern "C" int nt01_boot_reset_bootloader(char *text, unsigned cap);
+extern "C" {
+vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
+void ml_io_unmap(vm_offset_t addr, vm_size_t size);
+int nt01_boot_reset_bootloader(char *text, unsigned cap);
+}
+
+extern "C" {
+volatile uint32_t nt01_wdt_pinging;
+volatile int32_t nt01_wdt_stats[4];
+}
 
 namespace {
 constexpr uint64_t kSpmiCoreSize = 0x3000ULL;
@@ -22,8 +29,6 @@ int gPlatformOffAvailable = 0;
 int gPlatformResetAvailable = 0;
 unsigned gWdtStarted = 0;
 unsigned gWdtStopped = 0;
-unsigned gWdtPinging = 0;
-volatile int32_t gWdtStats[4];
 struct sysctl_oid gRebootBootloaderOid;
 int gSysctlRegistered = 0;
 
@@ -140,13 +145,13 @@ int openMaps(ResetMaps *m, int wantWrite) {
 
 void watchdogThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-watchdog");
-    __atomic_store_n(&gWdtPinging, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&nt01_wdt_pinging, 1u, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&gWdtStopped, __ATOMIC_ACQUIRE)) {
         smc2(NT01_WDT_PING, 0, 0, nullptr);
-        __atomic_fetch_add(&gWdtStats[3], 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&nt01_wdt_stats[3], 1, __ATOMIC_RELAXED);
         IOSleep(10000);
     }
-    __atomic_store_n(&gWdtPinging, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&nt01_wdt_pinging, 0u, __ATOMIC_RELEASE);
     thread_terminate(current_thread());
 }
 
@@ -196,19 +201,19 @@ void nt01_boot_watchdog_start(void) {
     if (!__atomic_compare_exchange_n(&gWdtStarted, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     uint64_t since = 0;
     const int64_t status = static_cast<int64_t>(smc2(NT01_WDT_STATUS, 0, 0, &since));
-    __atomic_store_n(&gWdtStats[0], static_cast<int32_t>(status), __ATOMIC_RELAXED);
+    __atomic_store_n(&nt01_wdt_stats[0], static_cast<int32_t>(status), __ATOMIC_RELAXED);
     if (status != 0) {
         IOLog("[nt01-wdt] Gunyah watchdog status=%lld (not armed)\n", static_cast<long long>(status));
         return;
     }
     const int32_t pingRc = static_cast<int32_t>(smc2(NT01_WDT_PING, 0, 0, nullptr));
-    __atomic_store_n(&gWdtStats[1], pingRc, __ATOMIC_RELAXED);
+    __atomic_store_n(&nt01_wdt_stats[1], pingRc, __ATOMIC_RELAXED);
     if (pingRc != 0) {
         IOLog("[nt01-wdt] initial ping failed rc=%d\n", pingRc);
         return;
     }
     thread_t thread = THREAD_NULL;
-    if (kernel_thread_start_priority(watchdogThread, nullptr, MAXPRI_KERNEL, &thread) == KERN_SUCCESS) {
+    if (kernel_thread_start(watchdogThread, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
         IOLog("[nt01-wdt] keeper started (last-ping=%llu ms)\n", static_cast<unsigned long long>(since));
     }
