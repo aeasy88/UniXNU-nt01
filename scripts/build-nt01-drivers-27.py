@@ -32,12 +32,16 @@ FIXTURES = Path(__file__).resolve().parent
 OUT = ROOT / 'build/native-legacy-display'
 
 NT01_C_SOURCES = [
+    'Nt01BootPolicy.c',
+    'Nt01Rpmh.c',
     'Nt01GeniI2c.c',
     'Nt01Aw882xx.c',
     'Nt01WcnPower.c',
 ]
 
 NT01_CPP_SOURCES = [
+    'Nt01BootReset.cpp',
+    'Nt01ThermalProbe.cpp',
     'Nt01SoftwareAesProbe.cpp',
     'Nt01KeyStoreProbe.cpp',
     'Nt01Buttons.cpp',
@@ -509,6 +513,11 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         abi_path,
         aes_abi_path,
         display_probe,
+        PACKAGE / 'Nt01Hardware.h',
+        PACKAGE / 'Nt01BootResetCore.h',
+        PACKAGE / 'Nt01Rpmh.h',
+        PACKAGE / 'Nt01Thermal.h',
+        PACKAGE / 'Nt01PowerPolicy.h',
         *[PACKAGE / n for n in (NT01_C_SOURCES + NT01_CPP_SOURCES + NT01_LATE_CPP_SOURCES)],
     ]
 

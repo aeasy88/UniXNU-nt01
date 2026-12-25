@@ -31,6 +31,10 @@ extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService 
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
 
 // NT01 hardware probe entry points (strong symbols linked in libNativeLegacyDisplay.late.a).
+extern "C" const char *nt01_builtin_boot_args_anchor(void);
+extern "C" void nt01_boot_reset_install_platform(void);
+extern "C" void nt01_boot_watchdog_start(void);
+extern "C" void nt01_thermal_probe(void);
 extern "C" void nt01_software_aes_probe(void);
 extern "C" void nt01_keystore_probe(void);
 extern "C" void nt01_cpufreq_probe(void);
@@ -396,9 +400,15 @@ void native_legacy_display_probe(void) {
 }
 
 void native_legacy_display_late_probe(void) {
+    // Anchor built-in boot args object so the archive linker overrides XNU's weak empty default.
+    (void)nt01_builtin_boot_args_anchor();
+    // Install clean PSCI shutdown/restart + SDAM fastboot sysctl and keep Gunyah watchdog alive.
+    nt01_boot_reset_install_platform();
+    nt01_boot_watchdog_start();
     // First: satisfy AppleImage4's IOAESAccelerator wait before other matching proceeds.
     nt01_software_aes_probe();
     nt01_keystore_probe();
+    nt01_thermal_probe();
     nt01_cpufreq_probe();
     nt01_gpu_power_probe();
     nt01_touch_probe();

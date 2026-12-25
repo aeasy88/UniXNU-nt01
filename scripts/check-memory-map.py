@@ -46,6 +46,9 @@ UEFI_REGIONS = (
     'UEFI RESV', 'Kernel', 'DXE Heap',
 )
 
+# Verified SM8650 Bank-1 high DRAM regions (0x880000000..0x9FFFFFFFF).
+HIGH_RAM_REGIONS = ('RAM High A', 'RAM High B', 'RAM High')
+
 # Matches one `gMemoryDescriptor[]` entry. The fields after the length are
 # HobOption, ResourceType, ResourceAttribute, MemoryType and ArmAttribute; only
 # ResourceType is read here, to tell the DDR descriptors the reservation check
@@ -149,7 +152,8 @@ def boot_image_reservations(path: Path) -> list[Region]:
 
 
 def audit(descriptors: list[Region], reservations: list[Region],
-          dram: Region) -> tuple[list[str], list[Region], list[Region]]:
+          dram: Region,
+          high_dram: Region | None = None) -> tuple[list[str], list[Region], list[Region]]:
     """Compare a map with the reservations, and say what is wrong.
 
     Returns the problems, the descriptors that cover a reservation, and the
@@ -160,13 +164,18 @@ def audit(descriptors: list[Region], reservations: list[Region],
     problems: list[str] = []
 
     # The register regions are MMIO and deliberately live outside DRAM. Every
-    # DDR descriptor, on the other hand, has to sit inside the DRAM window: one
-    # reaching past it would reserve or allocate where the board has no RAM.
+    # DDR descriptor, on the other hand, has to sit inside Bank 0 (dram) or
+    # Bank 1 (high_dram): one reaching into the MMIO hole or past DRAM would
+    # reserve or allocate where the board has no RAM.
     in_dram = [region for region in descriptors if region.dram]
     for region in in_dram:
-        if not dram.covers(region):
-            problems.append(f'{region} is not inside the DRAM window '
-                            f'0x{dram.address:x}..0x{dram.end:x}')
+        in_low = dram.covers(region)
+        in_high = high_dram is not None and high_dram.covers(region)
+        if not in_low and not in_high:
+            window = f'0x{dram.address:x}..0x{dram.end:x}'
+            if high_dram is not None:
+                window += f' or 0x{high_dram.address:x}..0x{high_dram.end:x}'
+            problems.append(f'{region} is not inside the DRAM window {window}')
 
     for index, first in enumerate(in_dram):
         for second in in_dram[index + 1:]:
@@ -182,8 +191,12 @@ def audit(descriptors: list[Region], reservations: list[Region],
                             f'{reservation} by ' + ', '.join(str(owner) for owner in owners))
 
     claimed = [region for region in in_dram if any(region.covers(r) for r in reservations)]
-    unexplained = [region for region in in_dram
-                   if region not in claimed and region.name not in UEFI_REGIONS]
+    unexplained = [
+        region for region in in_dram
+        if region not in claimed
+        and region.name not in UEFI_REGIONS
+        and not (high_dram is not None and high_dram.covers(region) and region.name in HIGH_RAM_REGIONS)
+    ]
     for region in unexplained:
         problems.append(f'{region} covers no reservation and is not a UEFI region')
 
@@ -202,15 +215,19 @@ def main() -> int:
                         help='the board configuration holding [[bootimg.dtb_node]]')
     parser.add_argument('--dram-base', type=lambda value: int(value, 0), default=0x80000000)
     parser.add_argument('--dram-size', type=lambda value: int(value, 0), default=0x80000000)
+    parser.add_argument('--high-dram-base', type=lambda value: int(value, 0), default=0x880000000)
+    parser.add_argument('--high-dram-size', type=lambda value: int(value, 0), default=0x180000000)
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='also list every descriptor and every free band')
     args = parser.parse_args()
 
     dram = Region('DRAM', args.dram_base, args.dram_size, 'argument')
+    high_dram = Region('DRAM High', args.high_dram_base, args.high_dram_size, 'argument') if args.high_dram_size else None
     descriptors = map_regions(args.map)
     reservations = dtb_reservations(args.dtb) + boot_image_reservations(args.board)
-    problems, claimed, unexplained = audit(descriptors, reservations, dram)
+    problems, claimed, unexplained = audit(descriptors, reservations, dram, high_dram)
     in_dram = [region for region in descriptors if region.dram]
+    low_in_dram = [region for region in in_dram if dram.covers(region)]
 
     if args.verbose:
         print(f'memory map: {args.map}')
@@ -221,11 +238,13 @@ def main() -> int:
                 kind = 'reserved'
             elif region.name in UEFI_REGIONS:
                 kind = 'uefi'
+            elif high_dram is not None and high_dram.covers(region) and region.name in HIGH_RAM_REGIONS:
+                kind = 'high-ram'
             else:
                 kind = 'other'
             print(f'  [{kind:8s}] {region}')
-        free = free_bands(dram, in_dram)
-        print(f'  free within DRAM: {len(free)} band(s)')
+        free = free_bands(dram, low_in_dram)
+        print(f'  free within Bank 0 DRAM: {len(free)} band(s)')
         for band in free:
             print(f'    0x{band.address:08x} + 0x{band.length:x} ({band.length // 0x100000} MiB)')
 

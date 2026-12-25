@@ -4,7 +4,7 @@ schema_version = 1
 name = "nt01"
 soc = "SM8650"
 os_profile = "macos-27.3-26C5035r"
-summary = "nubia Pad Pro (NT01 / PQ83P02 / qvanise, Qualcomm SM8650-AB, soc_id=577 rev 2.0) Format-2 UniXNU port targeting macOS 27.3 (26C5035r, arm64e). Live read-only hardware inventory, uefi_a DXE extraction (52 modules + 3 raw files hashed), PineappleP v2 DTB memory-map verification (36/36 + splash_region), 26C5035r ABI fixtures, and self-contained NT01 native hardware drivers are complete; cloud build and hardware boot remain pending."
+summary = "nubia Pad Pro (NT01 / PQ83P02 / qvanise, Qualcomm SM8650-AB, soc_id=577 rev 2.0) Format-2 UniXNU port targeting macOS 27.3 (26C5035r, arm64e). Upgraded with Bank-1 high-RAM map (~6.35 GiB target), 4 board XNU patches (builtin bootargs, 16-bit ASID, AMP Edge, PSCI idle), SM8650-AB corrected EPSS+L3+RPMh DDR cpufreq=4 governor, read-only TSENS v2 thermal monitor, PSCI/SDAM BootReset + Gunyah watchdog keeper, and dual-system architecture docs."
 
 [[area]]
 id = "configuration"
@@ -12,7 +12,7 @@ status = "planned"
 components = ["AppleKeyStoreState", "SoftwareAES"]
 paths = ["board.toml", "feeds.toml", "configs/**", ".github/**", ".gitignore", "local.toml.example"]
 inputs = ["nubia Pad Pro (NT01 / PQ83P02 / qvanise) on Qualcomm SM8650 (Snapdragon 8 Gen 3), unlocked bootloader, rooted Android 15 (6.1.145 GKI), EDL 9008 package available."]
-configuration = ["Format 2 board.toml targeting macos-27.3-26C5035r with 16 KiB CPU + 4 KiB GPU hybrid default (nt01_macos_defconfig) and optional 4 KiB CPU fallback (nt01_macos_4k_defconfig)."]
+configuration = ["Format 2 board.toml targeting macos-27.3-26C5035r with 16 KiB CPU + 4 KiB GPU hybrid default, 6 GiB Bank-1 window + Bank-0 outside adoption, sRGB gamut, empty syscfg-v2-data, 4 verified 26C5035r text_fixups, and built-in tuning args in package/Nt01BootPolicy.c."]
 procedure = ["Run scripts/check-repository.py and UniXNU/scripts/porting-record.py check, then run GitHub Actions NT01 macOS Cloud Build."]
 findings = ["UniXNU-sm8550-common (507be685956d29a7e0f256f44547b732618c5375) matches SM8650 core MMIO bases (GIC, UFS, GPU, GMU, Apps SMMU); vmm-present=1 and acm_fastsim=1 avoid Apple PMGR/SEP panics on SM8650."]
 completion = ["Companion pins resolve cleanly, defconfig merges with arch/os fragments without errors, and CI static checks pass."]
@@ -42,10 +42,10 @@ paths = ["dts/**"]
 inputs = ["SM8650 8-core topology (2x Cortex-A520, 5x Cortex-A720, 1x Cortex-X4), GICD 0x17100000, GICR 0x17180000, PSCI SMC."]
 configuration = ["dts/nt01.dts overrides cpu0-cpu7 compatible strings and unixnu,cluster-type (E for cpu0-1, P for cpu2-7); cpu_regs lists 0..0x700."]
 procedure = ["Compile dts/nt01.dts against UniXNU-sm8550-common/dts with dtc and confirm core count and max frequencies on hardware."]
-findings = ["Measured on live NT01: SOC_TYPE=2 (SM8650-AB), 4 EPSS domains 0x17d91000..0x17d94000 (2+3+2+1 cores), cpu0-1 A520 2265600 kHz, cpu2-4 A720 3148800 kHz, cpu5-6 A720 2956800 kHz, cpu7 X4 3302400 kHz."]
-completion = ["DTS compiles cleanly and all enabled cores reach XNU entry with working timer, IPIs, and Nt01CpuFreqProbe."]
-limits = ["Nt01CpuFreqProbe defaults to read-only cpufreq=1 until validated on boot."]
-next_action = ["Validate Nt01CpuFreqProbe cpufreq=1 telemetry after first boot before advancing to cpufreq=2/3."]
+findings = ["Measured on live NT01: SOC_TYPE=2 (SM8650-AB), 4 EPSS domains verified from nt01.dtb qcom,freq-domain: d0=0x17d91000 (cpu0-1 A520 2265.6 MHz, SPI 30), d1=0x17d92000 (cpu5-6 A720-low 2956.8 MHz, SPI 31), d2=0x17d93000 (cpu7 X4 3302.4 MHz, SPI 19), d3=0x17d94000 (cpu2-4 A720-high 3148.8 MHz, SPI 738)."]
+completion = ["DTS compiles cleanly, XNU patches 0001-0004 apply and compile, and adaptive cpufreq=4 governor + RPMh DDR voter compile cleanly in CI."]
+limits = ["Adaptive cpufreq=4 governor and RPMh DDR voting are CI-targeted; live hardware validation remains pending."]
+next_action = ["Verify green macos-26 CI build with cpufreq=4, TSENS thermal, and AMP Edge patches."]
 evidence = []
 
 [[area]]
@@ -54,12 +54,12 @@ status = "planned"
 components = []
 paths = ["scripts/fdt.py", "scripts/check-memory-map.py", "scripts/test_check_memory_map.py", "scripts/apply-device-inputs.py"]
 inputs = ["Qualcomm SM8650 DRAM base 0x80000000; NT01 reserved-memory nodes and splash_region from live device tree and vendor_boot.img."]
-configuration = ["Stage 1 sets conservative 0x80000000 (2 GiB) handoff window and 16 KiB CPU page table mode (CONFIG_XNU_ARM64_16K_PAGES=y)."]
+configuration = ["MemoryMapLib.c maps verified Bank-0 reservations plus Bank-1 high DRAM (RAM High A/B/High, 0x880000000..0x9FFFFFFFF); board.toml requests 0x180000000 window with 64 excluded/outside slots and keeps dts memory@80000000 for Bank-0 DXE Heap adoption."]
 procedure = ["Run scripts/test_check_memory_map.py offline, then audit MemoryMapLib.c against the extracted NT01 firmware DTB."]
-findings = ["Verified MemoryMapLib.c against extracted PineappleP v2 DTB (vendor_boot_a.img tree [4]): 36/36 fixed reservations covered cleanly plus splash_region (0xe3940000 + 0x2b00000) in board.toml. NT01_MEMORY_MAP_TEMPLATE removed."]
-completion = ["check-memory-map.py reports 0 problems against NT01's extracted firmware DTB and splash_region is excluded from XNU VM allocation."]
-limits = ["Initial handoff window stays conservative at 2 GiB low bank; high banks 0x880000000.. are documented in dts/nt01.dts."]
-next_action = ["Expand owned_memory_size after confirming first boot stability."]
+findings = ["Verified MemoryMapLib.c against extracted PineappleP v2 DTB (vendor_boot_a.img tree [4]): 36/36 fixed reservations + splash_region covered, plus Bank-1 RAM High A (763 MiB), RAM High B (183 MiB), RAM High (5120 MiB) verified from live /proc/iomem."]
+completion = ["check-memory-map.py reports 0 problems across Bank 0 and Bank 1, and Bank-1 RAM High expansion boots stably on hardware."]
+limits = ["Bank-1 high-RAM expansion is map-verified against live /proc/iomem and awaits first hardware boot confirmation."]
+next_action = ["Confirm predicted free/wired page counts during first RAM-boot."]
 evidence = []
 
 [[area]]
@@ -150,11 +150,11 @@ evidence = []
 id = "power"
 status = "planned"
 components = []
-paths = ["AGENTS.md", "package/Nt01BatteryProbe.cpp", "package/Nt01SoftwareAesProbe.cpp"]
-inputs = ["Measured NT01 battery design capacity: 10100 mAh (10100000 uAh); SM8650 PMIC/RPMh rails."]
-configuration = ["sleep-disabled=1, vmm-present=1, and Nt01BatteryProbe (battery=1) publishing IOPMPowerSource with 10100 mAh capacity."]
-procedure = ["Keep sleep disabled during bring-up; later wire PMIC GLINK battmgr telemetry into Nt01BatteryProbe."]
-findings = ["Static IOPMPowerSource keeps powerd satisfied until ADSP battmgr GLINK is brought up."]
+paths = ["AGENTS.md", "package/Nt01BatteryProbe.cpp", "package/Nt01SoftwareAesProbe.cpp", "package/Nt01BootResetCore.h", "package/Nt01BootReset.cpp", "package/Nt01Thermal.h", "package/Nt01ThermalProbe.cpp", "package/Nt01PowerPolicy.h", "package/Nt01Rpmh.h", "package/Nt01Rpmh.c"]
+inputs = ["Measured NT01 battery design capacity: 10100 mAh (10100000 uAh); SM8650 TSENS v2 bases 0x0c228000..0x0c22a000; PMK8550 SDAM 0x071:0x48 reboot cell."]
+configuration = ["sleep-disabled=1, vmm-present=1, Nt01BatteryProbe (10100 mAh), Nt01BootReset (PSCI off/reset + Gunyah watchdog keeper + kern.nt01_reboot_bootloader), and read-only Nt01ThermalProbe (TSENS v2)."]
+procedure = ["Verify all power/reset/thermal units compile with -Werror in macos-26 CI; later wire PMIC GLINK battmgr telemetry into Nt01BatteryProbe."]
+findings = ["Fixed Nt01BatteryProbe CI errors (IOPlatformExpert.h include + OSBoolean FullyCharged property). SM8650 TSENS TM bases differ from SM8550 (0x0c228000 vs 0x0c271000)."]
 completion = ["Live battery telemetry, charging status, and reset/shutdown operate reliably."]
 limits = ["Live charge percentage/current reporting awaits ADSP GLINK battmgr."]
 next_action = ["Verify Nt01BatteryProbe registration in first boot IORegistry."]

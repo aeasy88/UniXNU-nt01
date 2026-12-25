@@ -25,21 +25,57 @@
 #define NT01_PDC_BASE                0x0b220000ULL
 #define NT01_PDC_SIZE                0x00002000ULL
 
-// DRAM & reservations (8 GiB SKU; verified against vendor_boot_a.img tree [4])
+// DRAM & reservations (8 GiB SKU; verified against vendor_boot_a.img tree [4] & live /proc/iomem)
 #define NT01_DRAM_LOW_BASE           0x80000000ULL
 #define NT01_DRAM_LOW_SIZE           0x80000000ULL
+#define NT01_DRAM_HIGH_A_BASE        0x880000000ULL // 763 MiB
+#define NT01_DRAM_HIGH_A_SIZE        0x2FB00000ULL
+#define NT01_DRAM_HIGH_B_BASE        0x8B0000000ULL // 183 MiB
+#define NT01_DRAM_HIGH_B_SIZE        0x0B700000ULL
+#define NT01_DRAM_HIGH_C_BASE        0x8C0000000ULL // 5120 MiB (5 GiB contiguous)
+#define NT01_DRAM_HIGH_C_SIZE        0x140000000ULL
 #define NT01_SPLASH_BASE             0xe3940000ULL
 #define NT01_SPLASH_SIZE             0x02b00000ULL
 #define NT01_CMD_DB_BASE             0x81c60000ULL
 #define NT01_CMD_DB_SIZE             0x00020000ULL
 
-// CPU EPSS 4-domain topology (2+3+2+1 cores)
+// RPMh APPS RSC DRV2 (verified from NT01 DTB /soc/rsc@17a00000 reg-names drv-2)
+#define NT01_RPMH_RSC_DRV2_BASE      0x17a20000ULL
+#define NT01_RPMH_RSC_SIZE           0x00010000ULL
+#define NT01_RPMH_RSC_TCS_OFFSET     0x0d00u
+#define NT01_RPMH_SHARED_TCS         2u
+
+// TSENS v2 thermal controllers (SM8650 delta vs SM8550 0x0c271000..0x0c273000)
+#define NT01_TSENS_COUNT             3u
+#define NT01_TSENS_SENSORS           16u
+#define NT01_TSENS_WINDOW_SIZE       0x00001000ULL
+#define NT01_TSENS0_TM_BASE          0x0c228000ULL
+#define NT01_TSENS0_SROT_BASE        0x0c222000ULL
+#define NT01_TSENS1_TM_BASE          0x0c229000ULL
+#define NT01_TSENS1_SROT_BASE        0x0c223000ULL
+#define NT01_TSENS2_TM_BASE          0x0c22a000ULL
+#define NT01_TSENS2_SROT_BASE        0x0c224000ULL
+
+// CPU EPSS 4-domain topology (verified from NT01 DTB /cpus/cpu@* qcom,freq-domain):
+//   d0 (0x17d91000): cpu0-1 (2x Cortex-A520, max 2265600 kHz, LMh SPI 30)
+//   d1 (0x17d92000): cpu5-6 (2x Cortex-A720-low, max 2956800 kHz, LMh SPI 31)
+//   d2 (0x17d93000): cpu7   (1x Cortex-X4 Prime, max 3302400 kHz, LMh SPI 19)
+//   d3 (0x17d94000): cpu2-4 (3x Cortex-A720-high, max 3148800 kHz, LMh SPI 738)
 #define NT01_EPSS_DOMAIN_COUNT       4u
+#define NT01_EPSS_TOTAL_CPUS         8u
+#define NT01_EPSS_D0_CORES           2u
+#define NT01_EPSS_D1_CORES           2u
+#define NT01_EPSS_D2_CORES           1u
+#define NT01_EPSS_D3_CORES           3u
+#define NT01_EPSS_D0_SPI             30u
+#define NT01_EPSS_D1_SPI             31u
+#define NT01_EPSS_D2_SPI             19u
+#define NT01_EPSS_D3_SPI             738u
 #define NT01_EPSS_L3_BASE            0x17d90000ULL
 #define NT01_EPSS_DOMAIN0_BASE       0x17d91000ULL  // cpu0-1: Cortex-A520 (0xd80), max 2265600 kHz
-#define NT01_EPSS_DOMAIN1_BASE       0x17d92000ULL  // cpu2-4: Cortex-A720 (0xd81), max 3148800 kHz
-#define NT01_EPSS_DOMAIN2_BASE       0x17d93000ULL  // cpu5-6: Cortex-A720 (0xd81), max 2956800 kHz
-#define NT01_EPSS_DOMAIN3_BASE       0x17d94000ULL  // cpu7:   Cortex-X4   (0xd82), max 3302400 kHz
+#define NT01_EPSS_DOMAIN1_BASE       0x17d92000ULL  // cpu5-6: Cortex-A720 (0xd81), max 2956800 kHz
+#define NT01_EPSS_DOMAIN2_BASE       0x17d93000ULL  // cpu7:   Cortex-X4   (0xd82), max 3302400 kHz
+#define NT01_EPSS_DOMAIN3_BASE       0x17d94000ULL  // cpu2-4: Cortex-A720 (0xd81), max 3148800 kHz
 #define NT01_EPSS_WINDOW_SIZE        0x00001000ULL
 #define NT01_CPU0_MAX_KHZ            2265600u
 #define NT01_CPU2_MAX_KHZ            3148800u
@@ -86,6 +122,9 @@
 #define NT01_SPMI_PDC_SPI            481u
 #define NT01_PMIC_PON_PPID           0x013u         // PMK8550 PON: bit 7 pwrkey, bit 6 resin
 #define NT01_PMIC_VOLUP_PPID         0x18du         // PM8550 GPIO6, active low
+#define NT01_PMIC_SDAM_PPID          0x071u         // PMK8550 SDAM reboot reason peripheral
+#define NT01_PMIC_REBOOT_CELL        0x48u          // byte 0x48 bits 7:1
+#define NT01_PMIC_REBOOT_BOOTLOADER  2u             // reboot into fastboot/bootloader
 #define NT01_GPIO_SLIDE              182u           // 0xb6, code 0x0f
 #define NT01_GPIO_DOCK               0u             // code 0x05
 

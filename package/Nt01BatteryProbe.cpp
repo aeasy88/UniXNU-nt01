@@ -2,8 +2,10 @@
 // IOPMPowerSource battery telemetry stub backed by NT01 measured full capacity (10100 mAh).
 // Activated with boot argument battery=1 until PMIC GLINK battmgr channel is wired.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
 #include <mach/kmod.h>
@@ -26,7 +28,7 @@ public:
         setCurrentCapacity(100);
         setExternalConnected(false);
         setIsCharging(false);
-        setFullyCharged(false);
+        setProperty("FullyCharged", kOSBooleanFalse);
         if (OSNumber *design = OSNumber::withNumber(NT01_BATTERY_CAPACITY_MAH, 32)) {
             setProperty("DesignCapacity", design);
             setProperty("NominalChargeCapacity", design);

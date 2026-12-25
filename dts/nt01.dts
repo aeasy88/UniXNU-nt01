@@ -18,7 +18,7 @@
 //   EPSS      4 domains 0x17d91000..0x17d94000 (2+3+2+1 cores)
 //   Panel     native portrait 1800x2880 (144/120/90/60 Hz video mode)
 //   RAM       8 GiB SKU (low bank 0x80000000..0x100000000; high banks
-//             0x880000000+0x2fb00000, 0x8b0000000+0x0b700000, 0x8c0000000+0x01400000)
+//             0x880000000+0x2fb00000, 0x8b0000000+0x0b700000, 0x8c0000000+0x140000000)
 
 /dts-v1/;
 /include/ "sm8550.dtsi"
@@ -48,22 +48,25 @@
 
     wlan {
         compatible = "qcom,wcn7850";
+        unixnu,adt-name = "wlan";
         status = "okay";
     };
 
     bluetooth {
+        device_type = "bluetooth";
         compatible = "qcom,wcn7850-bt";
+        unixnu,adt-name = "bluetooth";
         transport-encoding = <1>;
         transport-speed = <3200000>;
         status = "okay";
     };
 };
 
-// SM8650-AB CPU topology (verified from live NT01 cpufreq/EPSS DT):
-//   cpu0-1  arm,cortex-a520  EPSS 0x17d91000 (max 2265600 kHz, min 364800 kHz)
-//   cpu2-4  arm,cortex-a720  EPSS 0x17d92000 (max 3148800 kHz, min 499200 kHz)
-//   cpu5-6  arm,cortex-a720  EPSS 0x17d93000 (max 2956800 kHz, min 499200 kHz)
-//   cpu7    arm,cortex-x4    EPSS 0x17d94000 (max 3302400 kHz, min 480000 kHz)
+// SM8650-AB CPU topology (verified from live NT01 DTB /cpus/cpu@* qcom,freq-domain):
+//   cpu0-1  arm,cortex-a520  d0 EPSS 0x17d91000 (max 2265600 kHz, min 364800 kHz)
+//   cpu2-4  arm,cortex-a720  d3 EPSS 0x17d94000 (max 3148800 kHz, min 499200 kHz)
+//   cpu5-6  arm,cortex-a720  d1 EPSS 0x17d92000 (max 2956800 kHz, min 499200 kHz)
+//   cpu7    arm,cortex-x4    d2 EPSS 0x17d93000 (max 3302400 kHz, min 480000 kHz)
 &cpu0 { compatible = "arm,cortex-a520"; unixnu,cluster-type = "E"; };
 &cpu1 { compatible = "arm,cortex-a520"; unixnu,cluster-type = "E"; };
 &cpu2 { compatible = "arm,cortex-a720"; unixnu,cluster-type = "P"; };
