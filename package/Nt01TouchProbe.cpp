@@ -47,6 +47,7 @@ void touchWorker(void *, wait_result_t) {
         OSSafeReleaseNULL(seMap);
         OSSafeReleaseNULL(tlmmMap);
         thread_terminate(current_thread());
+        return;
     }
     volatile uint32_t *se = reinterpret_cast<volatile uint32_t *>(seMap->getVirtualAddress());
     volatile uint32_t *tlmm = reinterpret_cast<volatile uint32_t *>(tlmmMap->getVirtualAddress());

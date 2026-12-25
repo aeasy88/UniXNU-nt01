@@ -55,6 +55,7 @@ void audioWorker(void *, wait_result_t) {
     if (!map) {
         nt01_audio_stats[0] = -1;
         thread_terminate(current_thread());
+        return;
     }
     volatile uint32_t *se = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
     uint32_t cfg = 0u;
@@ -67,6 +68,7 @@ void audioWorker(void *, wait_result_t) {
             nt01_audio_stats[0] = -2;
             map->release();
             thread_terminate(current_thread());
+            return;
         }
         uint16_t id = 0u;
         if (pollRead16(&bus, se, NT01_AW882XX_REG_ID, &id) == 0 && nt01_aw882xx_is_known_id(id)) {

@@ -81,6 +81,10 @@ static Nt01Backlight *volatile gInstance;
 class Nt01Backlight : public IOService {
     OSDeclareDefaultStructors(Nt01Backlight)
     enum Step : uint8_t { StepNone, StepReadLsb, StepReadMsb, StepWriteLsb, StepWriteMsb };
+    static constexpr uint32_t NT01_LP8556_MAX_LEVEL_INIT = 2048u;
+    static inline const OSMetaClass *gAppleClass = nullptr;
+    static inline bool gImpersonating = false;
+
     Nt01GeniI2c bus = {};
     Step step = StepNone;
     bool started = false, usable = false, published = false, irqMode = false;
@@ -96,10 +100,6 @@ class Nt01Backlight : public IOService {
     IOTimerEventSource *request = nullptr;
     IOTimerEventSource *attachTimer = nullptr;
     IOInterruptEventSource *inbox = nullptr;
-
-    static constexpr uint32_t NT01_LP8556_MAX_LEVEL_INIT = 2048u;
-    static inline const OSMetaClass *gAppleClass = nullptr;
-    static inline bool gImpersonating = false;
 
     static uint64_t now() { return mach_absolute_time(); }
     static uint64_t after(uint32_t ms) {
@@ -378,6 +378,8 @@ public:
     }
 };
 
+#if __has_feature(ptrauth_calls)
+Nt01Backlight::MetaClass Nt01Backlight::gMetaClass;
 const OSMetaClass * const Nt01Backlight::metaClass = &Nt01Backlight::gMetaClass;
 const OSMetaClass * const Nt01Backlight::superClass = &IOService::gMetaClass;
 Nt01Backlight::Nt01Backlight(const OSMetaClass *meta) : IOService(meta) {}
@@ -387,6 +389,9 @@ const OSMetaClass *Nt01Backlight::getMetaClass() const {
 }
 OSMetaClassConstructorInit(Nt01Backlight, IOService, )
 OSDefineDefaultStructors(Nt01Backlight, IOService)
+#else
+OSDefineMetaClassAndStructors(Nt01Backlight, IOService)
+#endif
 
 extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t level) {
     Nt01Backlight *self = __atomic_load_n(&gInstance, __ATOMIC_ACQUIRE);

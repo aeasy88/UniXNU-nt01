@@ -24,6 +24,7 @@ void usbWorker(void *, wait_result_t) {
     if (!map) {
         nt01_usb_stats[0] = 0xffffffffu;
         thread_terminate(current_thread());
+        return;
     }
     volatile uint32_t *va = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
     nt01_usb_stats[1] = va[kDwc3Gsnpsid / 4u];

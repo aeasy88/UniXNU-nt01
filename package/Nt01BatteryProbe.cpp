@@ -5,6 +5,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include "Nt01Hardware.h"

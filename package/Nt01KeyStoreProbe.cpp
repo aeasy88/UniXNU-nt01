@@ -98,6 +98,14 @@ int native_aks_passcode_reset(void) {
     return 0;
 }
 
+void native_aks_keybag_lock(void) {}
+void native_aks_keybag_unlock(void) {}
+int native_aks_keybag_copyin(uint64_t, void *, size_t) { return 14; }
+uint64_t native_aks_keybag_now_seconds(void) { return 0; }
+void *native_aks_keybag_alloc_scratch(size_t) { return nullptr; }
+void native_aks_keybag_free_scratch(void *, size_t) {}
+bool native_aks_keybag_write_slot(uint32_t, const uint8_t[4096]) { return false; }
+
 size_t native_aks_device_id(uint8_t *out, size_t capacity) {
     if (!out || capacity < 8u) return 0;
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
