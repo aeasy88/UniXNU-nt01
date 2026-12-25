@@ -37,6 +37,8 @@ uint64_t nt01_cpu_idle_mach(int cpu);
 int32_t nt01_thermal_cpu_max_deci_c(void);
 int32_t nt01_thermal_domain_deci_c(unsigned domain);
 bool nt01_thermal_ddr_hot(void);
+IOLock *nt01_rpmh_tcs2_lock(void);
+uint32_t nt01_rpmh_irq_update(uintptr_t address, uint32_t mask, uint32_t value);
 
 volatile uint32_t nt01_cpufreq_stage;
 volatile uint32_t nt01_cpufreq_state_mhz[NT01_EPSS_DOMAIN_COUNT];
@@ -348,24 +350,6 @@ bool initCpuDdrVoter() {
               gDdr.sh0.address, gDdr.mc0.address, gDdr.acv.address, gDdr.count);
     }
     return gDdr.ready;
-}
-
-extern "C" IOLock *nt01_rpmh_tcs2_lock(void) {
-    return sharedLock(&gTcs2Lock);
-}
-
-extern "C" uint32_t nt01_rpmh_irq_update(uintptr_t address, uint32_t mask, uint32_t value) {
-    IOLock *lock = sharedLock(&gIrqEnableLock);
-    if (!lock) return UINT32_MAX;
-    IOLockLock(lock);
-    auto *irq = reinterpret_cast<volatile uint32_t *>(address);
-    const uint32_t before = *irq;
-    if (before != UINT32_MAX) {
-        *irq = (before & ~mask) | (value & mask);
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
-    IOLockUnlock(lock);
-    return before;
 }
 
 bool sendCpuDdrVote(unsigned level) {
@@ -692,6 +676,24 @@ void staticWorker(void *arg, wait_result_t) {
 }
 }  // namespace
 
+extern "C" IOLock *nt01_rpmh_tcs2_lock(void) {
+    return sharedLock(&gTcs2Lock);
+}
+
+extern "C" uint32_t nt01_rpmh_irq_update(uintptr_t address, uint32_t mask, uint32_t value) {
+    IOLock *lock = sharedLock(&gIrqEnableLock);
+    if (!lock) return UINT32_MAX;
+    IOLockLock(lock);
+    auto *irq = reinterpret_cast<volatile uint32_t *>(address);
+    const uint32_t before = *irq;
+    if (before != UINT32_MAX) {
+        *irq = (before & ~mask) | (value & mask);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    IOLockUnlock(lock);
+    return before;
+}
+
 extern "C" int nt01_power_mode(void) {
     return __atomic_load_n(&gPowerMode, __ATOMIC_RELAXED);
 }
@@ -739,8 +741,8 @@ extern "C" void nt01_cpufreq_probe(void) {
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) {
             thread_deallocate(thread);
             __atomic_store_n(&nt01_cpufreq_stage, 4u, __ATOMIC_RELEASE);
-            IOLog("NT01 CPUFreq: adaptive governor started (det=%u ddr=%u)\n",
-                  gCpuDomainsDetected, gDdrEnabled);
+            IOLog("NT01 CPUFreq: adaptive governor started (mode=%u det=%u ddr=%u)\n",
+                  gMode, gCpuDomainsDetected, gDdrEnabled);
         }
         return;
     }

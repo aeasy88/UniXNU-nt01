@@ -12,6 +12,7 @@
 #include "Nt01BootResetCore.h"
 
 extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
+extern "C" int nt01_boot_reset_bootloader(char *text, unsigned cap);
 
 namespace {
 constexpr uint64_t kSpmiCoreSize = 0x3000ULL;

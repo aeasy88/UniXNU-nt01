@@ -64,7 +64,7 @@ index 768efa7f..b27d2913 100644
  }
  
  static pset_id_t
-@@ -6357,10 +6388,18 @@ sched_edge_cpu_init_completed(void)
+@@ -6357,9 +6388,15 @@ sched_edge_cpu_init_completed(void)
  	/* E -> E */
  	edge_config_defaults[PSET_AMP_E][PSET_AMP_E] = free_spill;
  	/* P -> E */
@@ -82,7 +82,7 @@ index 768efa7f..b27d2913 100644
  #if HAS_MCORE
  	/* M -> M */
  	edge_config_defaults[PSET_AMP_M][PSET_AMP_M] = free_spill;
-@@ -6444,6 +6483,10 @@ sched_edge_cpu_init_completed(void)
+@@ -6444,6 +6481,10 @@ sched_edge_cpu_init_completed(void)
  				 * values when deciding to enforce performance islands for certain buckets.
  				 */
  #endif /* CONFIG_SCHED_PERF_ISLANDS */

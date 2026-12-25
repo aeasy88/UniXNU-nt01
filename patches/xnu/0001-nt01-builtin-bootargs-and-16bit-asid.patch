@@ -10,7 +10,7 @@ diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
 index 1ef8caa..36275ba 100644
 --- a/pexpert/gen/bootargs.c
 +++ b/pexpert/gen/bootargs.c
-@@ -188,13 +188,23 @@ gotit:
+@@ -188,13 +188,22 @@ gotit:
  	return arg_found;
  }
  
@@ -34,7 +34,7 @@ index 1ef8caa..36275ba 100644
  }
  
  boolean_t
-@@ -214,7 +224,8 @@ PE_parse_boot_arg_str(
+@@ -214,7 +223,8 @@ PE_parse_boot_arg_str(
  	char            *arg_ptr,
  	int                     strlen)
  {
@@ -48,7 +48,7 @@ diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
 index d0cd08cb..b12c67b4 100644
 --- a/pexpert/pexpert/arm64/BCM2837.h
 +++ b/pexpert/pexpert/arm64/BCM2837.h
-@@ -8,6 +8,13 @@
+@@ -8,6 +8,12 @@
  #define NO_MONITOR 1
  #define NO_ECORE 1
  
@@ -61,7 +61,7 @@ index d0cd08cb..b12c67b4 100644
  #define BCM2837
  #define ARM_ARCH_TIMER
  
-@@ -17,6 +24,8 @@
+@@ -17,6 +23,8 @@
  #define __ARM_COHERENT_CACHE__    1
  #define __ARM_DEBUG__             7
  #define __ARM64_PMAP_SUBPAGE_L1__ 1

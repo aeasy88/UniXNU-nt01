@@ -136,6 +136,46 @@ class TestNt01Drivers(unittest.TestCase):
         for src in sorted(PKG.glob('*.c')) + sorted(PKG.glob('*.cpp')):
             self.assertIn(src.name, text, f'{src.name} not wired into build-nt01-drivers-27.py')
 
+    def test_xnu_patches_have_valid_unified_hunks(self) -> None:
+        patch_dir = REPO / 'patches/xnu'
+        series_lines = [
+            line.strip()
+            for line in (patch_dir / 'series').read_text(encoding='utf-8').splitlines()
+            if line.strip() and not line.strip().startswith('#')
+        ]
+        patches = sorted(patch_dir.glob('*.patch'))
+        self.assertEqual([p.name for p in patches], series_lines)
+        hunk_re = re.compile(r'^@@ -(\d+),(\d+) \+(\d+),(\d+) @@')
+        for patch in patches:
+            raw = patch.read_bytes()
+            self.assertNotIn(b'\r', raw, f'{patch.name} contains CRLF')
+            lines = raw.decode('utf-8').splitlines()
+            hunks = 0
+            i = 0
+            while i < len(lines):
+                m = hunk_re.match(lines[i])
+                if not m:
+                    i += 1
+                    continue
+                hunks += 1
+                old_exp, new_exp = int(m.group(2)), int(m.group(4))
+                old_act = new_act = 0
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith(('@@ ', 'diff --git ', '--- ', '+++ ')):
+                    ch = lines[j][:1]
+                    if ch == '-':
+                        old_act += 1
+                    elif ch == '+':
+                        new_act += 1
+                    elif ch == ' ' or lines[j] == '':
+                        old_act += 1
+                        new_act += 1
+                    j += 1
+                self.assertEqual(old_act, old_exp, f'{patch.name}:{i + 1} old count mismatch')
+                self.assertEqual(new_act, new_exp, f'{patch.name}:{i + 1} new count mismatch')
+                i = j
+            self.assertGreater(hunks, 0, f'{patch.name} has no hunks')
+
 
 if __name__ == '__main__':
     unittest.main()

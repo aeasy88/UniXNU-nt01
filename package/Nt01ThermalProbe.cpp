@@ -10,6 +10,10 @@
 #include <sys/sysctl.h>
 #include "Nt01Thermal.h"
 
+extern "C" {
+volatile uint32_t nt01_thermal_samples;
+}
+
 namespace {
 const uint64_t kTmBase[NT01_TSENS_COUNT] = {
     NT01_TSENS0_TM_BASE,
@@ -39,7 +43,6 @@ int32_t gCpuMaxDc = NT01_TEMP_NONE_DC;
 unsigned gDdrHot = 0u;
 unsigned gStarted = 0u;
 unsigned gPeriodMs = 100u;
-uint32_t gSamples = 0u;
 
 struct sysctl_oid gCpuTempOid;
 struct sysctl_oid gGpuTempOid;
@@ -89,7 +92,7 @@ void sampleOnce() {
     } else if (ddr < 850) {
         __atomic_store_n(&gDdrHot, 0u, __ATOMIC_RELEASE);
     }
-    __atomic_fetch_add(&gSamples, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&nt01_thermal_samples, 1u, __ATOMIC_RELAXED);
 }
 
 int readTempSysctl(struct sysctl_oid *oid, void *arg1, int, struct sysctl_req *req) {

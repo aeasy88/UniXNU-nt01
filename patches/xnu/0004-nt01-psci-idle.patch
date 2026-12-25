@@ -9,12 +9,12 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  #include <kern/cpc.h>
  #include <kern/monotonic.h>
  #include <arm/cpu_data.h>
-@@ -107,6 +108,51 @@
-  * fires and resumes through arm_init_cpu's wake path, as the virtual platform's test_sleep_in_vm does.
-  */
- void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
+@@ -99,6 +100,51 @@
+ #else
+ extern void __attribute__((noreturn)) arm64_prepare_for_sleep(boolean_t deep_sleep);
+ #endif
 +/*
-+ * sheng: opt-in platform CPU idle power-down hooks (installed by ArmCpu when armcpu-psci-idle != 0).
++ * NT01: opt-in platform CPU idle power-down hooks (installed by ArmCpu when armcpu-psci-idle != 0).
 + * enter returns TRUE if it handled the idle wait inline and FALSE to fall back to WFI; on power-down
 + * it wakes through LowResetVectorBase -> resume_idle_cpu -> arm_init_idle_cpu -> cpu_idle_exit(TRUE),
 + * which clears any reset CNTV_CVAL artifact and invokes the resume hook to restore GICv3 CPU-IF state.
@@ -99,18 +99,7 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  	}
  
  #if CONFIG_CPU_COUNTERS
-@@ -1149,6 +1210,10 @@
- 		mt_sleep();
- #endif /* CONFIG_CPU_COUNTERS */
- 		if (arm64_platform_sleep_hook != NULL) {
-+			sheng_clean_poc(cpu_data_ptr, sizeof(cpu_data_t));
-+			sheng_clean_poc(CpuDataEntries, sizeof(CpuDataEntries));
-+			sheng_clean_poc(&cpu_ttep, sizeof(cpu_ttep));
-+			sheng_clean_poc(&wake_abstime, sizeof(wake_abstime));
- 			arm64_platform_sleep_hook(TRUE);
- 			arm_init_cpu(cpu_data_ptr, 0);
- 		}
-@@ -1320,6 +1385,9 @@
+@@ -1320,6 +1381,9 @@
  	cpu_data_ptr->cpu_reset_handler = resume_idle_cpu_paddr;
  #endif
  	clean_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
