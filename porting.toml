@@ -1,0 +1,189 @@
+schema_version = 1
+
+[device]
+name = "nt01"
+soc = "SM8650"
+os_profile = "macos-27.3-26C5035r"
+summary = "nubia Pad Pro (NT01 / PQ83P02 / qvanise, Qualcomm SM8650) Format-2 UniXNU port targeting macOS 27.3 (26C5035r, arm64e) via GitHub Actions cloud builds. Stage-1 configuration, LanaiPkg UEFI staging, device-input collectors, and CI workflows are complete; physical hardware inputs and device boot tests are pending."
+
+[[area]]
+id = "configuration"
+status = "planned"
+components = ["AppleKeyStoreState"]
+paths = ["board.toml", "feeds.toml", "configs/**", ".github/**", ".gitignore", "local.toml.example"]
+inputs = ["nubia Pad Pro (NT01 / PQ83P02 / qvanise) on Qualcomm SM8650 (Snapdragon 8 Gen 3), unlocked bootloader, rooted Android 15 (6.1.145 GKI), EDL 9008 package available."]
+configuration = ["Format 2 board.toml targeting macos-27.3-26C5035r with 16 KiB CPU + 4 KiB GPU hybrid default (nt01_macos_defconfig) and optional 4 KiB CPU fallback (nt01_macos_4k_defconfig)."]
+procedure = ["Run scripts/check-repository.py and UniXNU/scripts/porting-record.py check, then run GitHub Actions NT01 macOS Cloud Build."]
+findings = ["UniXNU-sm8550-common (507be685956d29a7e0f256f44547b732618c5375) matches SM8650 core MMIO bases (GIC, UFS, GPU, GMU, Apps SMMU); vmm-present=1 and acm_fastsim=1 avoid Apple PMGR/SEP panics on SM8650."]
+completion = ["Companion pins resolve cleanly, defconfig merges with arch/os fragments without errors, and CI static checks pass."]
+limits = ["Device hardware measurements (userdata GPT, splash_region, panel orientation, SOC_TYPE) are pending read-only collection via scripts/collect-device-inputs.sh."]
+next_action = ["Push repository to GitHub and trigger NT01 macOS Cloud Build (mode=check, then mode=kernel)."]
+evidence = []
+
+[[area]]
+id = "firmware"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["proprietary-files.txt", "firmware/**", "scripts/extract-uefi-drivers.py", "scripts/extract-firmware-dtb.py", "scripts/check-nt01-firmware.py"]
+inputs = ["ZTE/nubia SM8650 LanaiPkg base from UniXNU/uefi-sheng (f8cd5789f33614fabee0901fbb512b050efbaa58) plus NT01 stock uefi.img and vendor_boot.img dumps."]
+configuration = ["Staged Platforms/ZTE/nt01Pkg with unique PLATFORM_GUID (9BA94B63-BC87-44F2-B7AA-92A0505BE08A), FvNameGuid (3E8A450B-851C-4DCC-B86B-8530FDA3ABA4), LanaiPkg.dsc.inc, SOC_TYPE=2 placeholder, 2880x1800 framebuffer placeholder, and full UniXNU + DarwinBoot + UniXNURamDiskDxe + AdvancedLogDxe integration."]
+procedure = ["Extract vendor DXEs with scripts/extract-uefi-drivers.py, extract DTB with scripts/extract-firmware-dtb.py, verify memory map with scripts/check-memory-map.py, and build SILICIUM_UEFI.fd via GitHub Actions mode=firmware."]
+findings = ["NT01 uses LanaiPkg (SM8650), not KailuaPkg (SM8550). NX769J header_version=0 is retained for initial unixnu bootimg verification while Resources/Configs/nt01.toml documents ABL v4."]
+completion = ["SILICIUM_UEFI.fd builds at exact 0x300000 size with NT01 vendor DXEs and verified MemoryMapLib.c, and `fastboot boot` reaches the UniXNU menu."]
+limits = ["Vendor DXE binaries and NT01 firmware DTB are not redistributable and are not present yet; MemoryMapLib.c carries the explicit NT01_MEMORY_MAP_TEMPLATE marker."]
+next_action = ["Pull read-only uefi and vendor_boot backups from NT01, extract vendor inputs, replace MemoryMapLib.c reservations, and verify with --require-vendors."]
+evidence = []
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = ["ArmDTPlatform", "ArmCpu"]
+paths = ["dts/**"]
+inputs = ["SM8650 8-core topology (2x Cortex-A520, 5x Cortex-A720, 1x Cortex-X4), GICD 0x17100000, GICR 0x17180000, PSCI SMC."]
+configuration = ["dts/nt01.dts overrides cpu0-cpu7 compatible strings and unixnu,cluster-type (E for cpu0-1, P for cpu2-7); cpu_regs lists 0..0x700."]
+procedure = ["Compile dts/nt01.dts against UniXNU-sm8550-common/dts with dtc and confirm core count and max frequencies on hardware."]
+findings = ["SOC_TYPE (2 for 3.30 GHz AB vs 4 for 3.40 GHz AC vs Q variant) must be confirmed from /sys/devices/system/cpu/*/cpufreq/cpuinfo_max_freq."]
+completion = ["DTS compiles cleanly and all enabled cores reach XNU entry with working timer and IPIs."]
+limits = ["Live CPU bin and max frequency have not been read from the target NT01 yet."]
+next_action = ["Run scripts/collect-device-inputs.sh and apply detected SOC_TYPE with scripts/apply-device-inputs.py."]
+evidence = []
+
+[[area]]
+id = "memory"
+status = "planned"
+components = []
+paths = ["scripts/fdt.py", "scripts/check-memory-map.py", "scripts/test_check_memory_map.py", "scripts/apply-device-inputs.py"]
+inputs = ["Qualcomm SM8650 DRAM base 0x80000000; NT01 reserved-memory nodes and splash_region from live device tree and vendor_boot.img."]
+configuration = ["Stage 1 sets conservative 0x80000000 (2 GiB) handoff window and 16 KiB CPU page table mode (CONFIG_XNU_ARM64_16K_PAGES=y)."]
+procedure = ["Run scripts/test_check_memory_map.py offline, then audit MemoryMapLib.c against the extracted NT01 firmware DTB."]
+findings = ["MemoryMapLib.c is tagged with NT01_MEMORY_MAP_TEMPLATE so preflight warns clearly until NT01 vendor_boot.img reservations replace the NX769J baseline."]
+completion = ["check-memory-map.py reports 0 problems against NT01's extracted firmware DTB and splash_region is excluded from XNU VM allocation."]
+limits = ["NT01 splash_region address/size and total RAM SKU layout have not been measured yet."]
+next_action = ["Measure /proc/iomem and reserved-memory on NT01 and verify every fixed reservation in MemoryMapLib.c."]
+evidence = []
+
+[[area]]
+id = "storage"
+status = "planned"
+components = []
+paths = ["scripts/collect-device-inputs.sh"]
+inputs = ["SM8650 UFS controller (0x01d84000), A/B slots, live userdata GPT extents and logical block size."]
+configuration = ["board.toml [userdata] keeps first_lba=0, last_lba=0, lba_bytes=4096 placeholders; ufs/ufsphy stay disabled in dts/nt01.dts during Stage 1."]
+procedure = ["Read live GPT with `sgdisk --print /dev/block/sda`, apply extents via scripts/apply-device-inputs.py, and plan dual-system split before writing any root image."]
+findings = ["ShengUfs on arm64e requires signed root policies under scripts/policies/macos-27.3-26C5035r/, so it is intentionally deferred to Stage 2."]
+completion = ["Live GPT bounds are recorded, dual-system partition split preserves Android bootability, and NativeUfs mounts the macOS root volume."]
+limits = ["No root volume or UFS driver is enabled in Stage 1."]
+next_action = ["Collect live GPT layout and reserve a separate unixnu partition before any storage write."]
+evidence = []
+
+[[area]]
+id = "display"
+status = "planned"
+components = ["GopFramebuffer"]
+paths = ["package/unixnu.toml", "package/Kit.toml"]
+inputs = ["nubia Pad Pro 10.9-inch 2880x1800 144 Hz IPS panel (public spec); verify native orientation via card0-DSI-1/modes."]
+configuration = ["nt01.dsc configures SimpleFbDxe (USE_CUSTOM_DISPLAY_DRIVER=0) with 2880x1800x32 placeholder and vc-text=1 kernel console arg."]
+procedure = ["Verify native panel mode and splash_region on device, test GOP output in UniXNU menu, then bind IOMobileFramebufferLegacy for 26C5035r in Stage 2."]
+findings = ["CONFIG_XNU_NATIVE_LEGACY_DISPLAY stays off in Stage 1 because macOS 27.3 requires a 26C5035r class ABI binding fixture."]
+completion = ["UEFI GOP displays the UniXNU menu with correct geometry and orientation, followed by XNU console output."]
+limits = ["Panel orientation (2880x1800 vs 1800x2880) and splash address are unverified on hardware."]
+next_action = ["Confirm card0-DSI-1/modes output from scripts/collect-device-inputs.sh."]
+evidence = []
+
+[[area]]
+id = "input"
+status = "planned"
+components = []
+paths = ["docs/DEVICE-INPUTS.md"]
+inputs = ["NT01 touch controller IC, bus wiring (SPI/I2C), GPIO IRQs, and physical button mappings."]
+configuration = ["ADT /buttons declares standard hold/voldown/volup with home-button-type=2."]
+procedure = ["Inspect /proc/bus/input/devices, i2c/spi drivers, and dmesg via scripts/collect-device-inputs.sh."]
+findings = ["ShengNovatekTouch targets Xiaomi's NT36532E and is not selected until NT01's touch IC is confirmed."]
+completion = ["Touch controller IC is identified and matched to an appropriate HID driver with accurate coordinate mapping."]
+limits = ["NT01 touch IC model and bus address are unknown."]
+next_action = ["Collect touch IC info via scripts/collect-device-inputs.sh."]
+evidence = []
+
+[[area]]
+id = "gpu"
+status = "planned"
+components = []
+paths = ["docs/UEFI-FIRMWARE.md"]
+inputs = ["Qualcomm Adreno 750 GPU (SM8650, GMU 750.1) and NativeMetal backend."]
+configuration = ["CONFIG_XNU_NATIVE_ADRENO=n and gpu_addon=false during Stage 1; GPU/GMU/SMMU nodes stay commented in dts/nt01.dts."]
+procedure = ["Bring up GOP display and headless/console macOS first, then evaluate SM8650 Adreno 750 NativeMetal integration (e.g. clean-room A750 PM4/GMU backend)."]
+findings = ["UniXNU catalog Adreno740 and NativeMetal pins target Adreno 740 (SM8550); selecting them directly would fail against Adreno 750 hardware."]
+completion = ["Adreno 750 GMU/SMMU/PM4 backend initializes and renders accelerated Metal desktop frames."]
+limits = ["No Adreno 750 driver is wired in Stage 1."]
+next_action = ["Complete Stage-1 GOP boot before starting Adreno 750 bring-up."]
+evidence = []
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["docs/FLASHING.md"]
+inputs = ["NT01 Wi-Fi/BT chipset (public spec lists Wi-Fi 6 / 802.11ax/be 2x2 MIMO) and USB DWC3 controller."]
+configuration = ["Deferred in Stage 1; no network/BT/USB components are selected yet."]
+procedure = ["Identify exact Wi-Fi/BT chip and firmware filenames from NT01 dmesg/vendor files before selecting Ath12kWifi/QcaBluetooth/QcomDwc3."]
+findings = ["Public specs report Wi-Fi 6, so the chipset must be confirmed from device logs before assuming WCN7850."]
+completion = ["Wi-Fi/BT/USB controllers are identified and verified on hardware."]
+limits = ["Network stack is deferred to Stage 2."]
+next_action = ["Read Wi-Fi/BT chip identity from scripts/collect-device-inputs.sh."]
+evidence = []
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = ["README.md"]
+inputs = ["NT01 quad-speaker AudioReach DSP routing, amplifier IC, and microphone paths."]
+configuration = ["Deferred in Stage 1; macOS 27.3 audio uses a CoreAudio HAL plug-in rather than NativeIOA2Audio."]
+procedure = ["Identify amplifier IC and ADSP topology from NT01 dmesg and stock firmware after Stage-1 boot."]
+findings = ["UniXNU catalog NativeIOA2Audio only targets iPadOS 27 (24A446), not macOS 27.3 (26C5035r)."]
+completion = ["Speaker playback and mic capture operate via a macOS CoreAudio HAL plug-in."]
+limits = ["Audio stack is deferred to Stage 2."]
+next_action = ["Collect audio amplifier/codec names via scripts/collect-device-inputs.sh."]
+evidence = []
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = ["AGENTS.md"]
+inputs = ["SM8650 PMIC, RPMh rails, battery telemetry (10100 mAh), and thermal sensors."]
+configuration = ["sleep-disabled=1 and vmm-present=1 in board.toml [adt.defaults.u32] for initial bring-up."]
+procedure = ["Keep sleep disabled during bring-up; inspect PMIC/battery drivers from NT01 device tree and dmesg."]
+findings = ["Disabling sleep prevents unimplemented suspend paths from stalling early bring-up."]
+completion = ["Battery telemetry, charging status, and reset/shutdown operate reliably."]
+limits = ["Sleep/resume and battery driver integration are deferred to Stage 2."]
+next_action = ["Identify PMIC/charger ICs via scripts/collect-device-inputs.sh."]
+evidence = []
+
+[[area]]
+id = "packaging"
+status = "planned"
+components = ["XnuPrelink"]
+paths = ["scripts/package.sh", "scripts/check-repository.py"]
+inputs = ["Pinned UniXNU core (ccd2dc1b4e25d518e007812f39ce375164c8cebe), macOS 27.3 (26C5035r) IPSW, and GitHub Actions macos-26 runner."]
+configuration = ["scripts/package.sh copied verbatim from UniXNU/templates/package.sh; [package.defconfig] maps macos-27.3-26C5035r to nt01_macos_defconfig; payload size 256 MiB."]
+procedure = ["Trigger .github/workflows/build-macos.yml (mode=kernel, package, firmware, or full) or scripts/package.sh on a macOS runner."]
+findings = ["In full mode with init_data=true, kernel and payload must run in a single `./unixnu build kernel payload` call so runtime.py binds the new Data UUID before compiling."]
+completion = ["GitHub Actions builds kernel.macho, UniXNU EFI package, SILICIUM_UEFI.fd, payload.img, and verified boot.img."]
+limits = ["No cloud build has been executed yet because this repository has not been pushed to GitHub."]
+next_action = ["Create a private GitHub repo, push main, and run NT01 macOS Cloud Build (mode=kernel first)."]
+evidence = []
+
+[[area]]
+id = "diagnostics"
+status = "planned"
+components = []
+paths = ["unixnu.lock", "docs/**"]
+inputs = ["AdvancedLogDxe QR firmware log capture, serial=3 + vc-text=1 kernel console, and sanitized CI logs."]
+configuration = ["payload tools=true and panic_screen=true; AdvancedLogDxe included in nt01.dsc and nt01.fdf."]
+procedure = ["Inspect sanitized build logs from GitHub Actions artifacts (7-day retention) before any hardware boot test."]
+findings = ["Repository includes offline static validation (scripts/check-repository.py and scripts/test_check_memory_map.py) plus UniXNU porting-record validation."]
+completion = ["Each milestone has a reproducible cloud build run ID, log artifact, and matching commit SHA."]
+limits = ["unixnu.lock is generated on the first `./unixnu fetch` run in GitHub Actions and has not been committed yet."]
+next_action = ["Run first cloud build, then commit the generated unixnu.lock if desired for exact locking."]
+evidence = []

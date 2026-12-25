@@ -1,0 +1,17 @@
+version = 1
+
+[boot]
+timeout = 3
+default = "macos"
+
+[[entry]]
+id = "macos"
+title = "UniXNU macOS 27 (NT01)"
+type = "xnu"
+path = "EFI/UniXNU/kernel.macho"
+
+[[entry]]
+id = "exit"
+title = "Return to firmware"
+type = "action"
+action = "exit"

@@ -1,0 +1,11 @@
+# Proprietary NT01 firmware inputs required by uefi-nt01 and bootimg.
+# None of these files may be committed to Git. Extract them from your own NT01
+# stock dump (9008 package or rooted read-only dd backup) using:
+#
+#   python3 scripts/extract-uefi-drivers.py --image uefi.img --layout ../uefi-nt01
+#   python3 scripts/extract-firmware-dtb.py --vendor-boot vendor_boot.img --out ../uefi-nt01/Resources/DTBs/nt01.dtb
+#   python3 scripts/apply-device-inputs.py --inputs device-inputs.txt --uefi-img uefi.img --vendor-boot vendor_boot.img --uefi ../uefi-nt01
+#
+# apply-device-inputs.py appends verified `path|sha256` entries below.
+#
+# Format: <relative-path-under-uefi-nt01>|<64-hex-sha256>
