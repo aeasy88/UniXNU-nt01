@@ -12,13 +12,11 @@ CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 
-# Stage 1: disable board-specific drivers that require NT01 hardware bindings,
-# signed root policies, or an Adreno 750 driver. Enable incrementally during
-# Stage 2 bring-up after scripts/collect-device-inputs.sh has run.
+# Native macOS 27.3 legacy display + self-contained NT01 driver suite.
 CONFIG_XNU_NATIVE_ADRENO=n
 # CONFIG_XNU_NATIVE_UFS is not set
 # CONFIG_XNU_NATIVE_RAM_BLOCK is not set
-# CONFIG_XNU_NATIVE_LEGACY_DISPLAY is not set
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
 # CONFIG_XNU_NATIVE_MOBILE_DISPLAY is not set
 # CONFIG_XNU_SOURCE_STORAGE is not set
 # CONFIG_XNU_OWNER_DATA_MOUNT is not set

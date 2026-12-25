@@ -32,10 +32,7 @@
   # LanaiPkg SOC_TYPE mapping:
   #   0 = SM8650-AA   (3.00 GHz, 8 cores)
   #   1 = SM8650-Q-AA (6 cores)
-  #   2 = SM8650-AB   (3.30 GHz, 8 cores)  <- nubia Pad Pro default
-  #   3 = SM8650-Q-AB (6 cores)
-  #   4 = SM8650-AC   (3.40 GHz, 8 cores)
-  # Confirm prime core max frequency on the device via cpufreq/cpuinfo_max_freq.
+  #   2 = SM8650-AB   (3.30 GHz, 8 cores)  <- verified on NT01 (cpu7=3302400 kHz, soc_id=577 rev 2.0 PINEAPPLEP)
   #
   SOC_TYPE                       = 2
 
@@ -57,11 +54,10 @@
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemRetailSku|"nubia_Pad_Pro_nt01"
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosSystemBoardModel|"nubia Pad Pro"
 
-  # Simple Frame Buffer (public spec: 2880x1800, 144 Hz).
-  # IMPORTANT: verify native DSI panel orientation (2880x1800 vs 1800x2880) via
-  # `cat /sys/class/drm/card0-DSI-1/modes` before first boot!
-  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|2880
-  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|1800
+  # Simple Frame Buffer (verified native DSI portrait geometry via card0-DSI-1/modes:
+  # 1800x2880@60/90/120/144vid; Panel_zte_hx8394d_10p99_dsc_144hz_video_dphy).
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|1800
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2880
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
 
   # Platform PEI

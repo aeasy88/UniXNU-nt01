@@ -1,19 +1,14 @@
 #
-#  NT01 UEFI memory map — SM8650 (Lanai) BASELINE TEMPLATE.
+#  NT01 UEFI memory map -- verified against live NT01 vendor_boot_a.img.
 #
-#  WARNING: Do NOT boot this table on NT01 hardware until it has been replaced
-#  or verified against NT01's own vendor_boot.img device tree via:
+#  Source: vendor_boot_a.img (sha256 c99caf39f46ea7e30ff43802c91cb35dd6e68f986aa47d5805aee00b1d06c850)
+#    DTB [4] "Qualcomm Technologies, Inc. PineappleP v2 SoC" (qcom,pineapplep, 581316 bytes)
+#    36/36 fixed /reserved-memory reservations match verbatim; splash_region
+#    (0xE3940000 + 0x2B00000) is declared in board.toml [[bootimg.dtb_node]].
 #
-#    python3 scripts/extract-firmware-dtb.py --vendor-boot vendor_boot.img \
-#      --out ../uefi-nt01/Resources/DTBs/nt01.dtb
-#    python3 scripts/apply-device-inputs.py --vendor-boot vendor_boot.img ...
-#    python3 scripts/check-memory-map.py --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb -v
+#  Recheck after firmware updates with:
+#    python3 scripts/check-memory-map.py --dtb <nt01.dtb> -v
 #
-#  Initial entries follow the ZTE/nubia SM8650 Lanai QRD baseline (nx769jPkg)
-#  so static builds, check-memory-map unit tests, and preflight scripts run
-#  cleanly before physical device measurements are imported.
-#
-#define NT01_MEMORY_MAP_TEMPLATE 1
 
 #include <Library/MemoryMapLib.h>
 
@@ -22,7 +17,7 @@ EFI_MEMORY_REGION_DESCRIPTOR
 gMemoryDescriptor[] = {
   // Name, Address, Length, HobOption, ResourceType, ResourceAttribute, MemoryType, ArmAttribute
 
-  // DDR: SM8650 Lanai baseline reservations (REPLACE from NT01 vendor_boot.img!)
+  // DDR: SM8650 PineappleP v2 reservations (verified against NT01 vendor_boot_a.img)
   {"HYP",                0x80000000, 0x00E00000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
   {"CPU VM",             0x80E00000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
   {"XBL AOP",            0x81A00000, 0x00260000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},

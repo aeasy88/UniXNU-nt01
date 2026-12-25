@@ -101,7 +101,7 @@ jobs:
       - name: Run repository checks, unit tests, DTS compile, and porting record validation
         run: |
           python3 device/scripts/check-repository.py
-          python3 -m unittest device/scripts/test_check_memory_map.py -v
+          python3 -m unittest device/scripts/test_check_memory_map.py device/scripts/test_nt01_drivers.py -v
           python3 UniXNU/scripts/porting-record.py check --device device
           dtc -I dts -O dtb -i UniXNU-sm8550-common/dts -o /tmp/nt01.dtb device/dts/nt01.dts
           ls -lh /tmp/nt01.dtb
@@ -208,7 +208,7 @@ jobs:
             echo "::add-mask::$VENDOR_BOOT_URL"
             curl -fsSL --retry 3 "$VENDOR_BOOT_URL" -o "$RUNNER_TEMP/vendor_boot.img"
             mkdir -p uefi-nt01/Resources/DTBs
-            python3 device/scripts/extract-firmware-dtb.py --vendor-boot "$RUNNER_TEMP/vendor_boot.img" --output uefi-nt01/Resources/DTBs/nt01.dtb --replace
+            python3 device/scripts/extract-firmware-dtb.py --vendor-boot "$RUNNER_TEMP/vendor_boot.img" --tree 4 --output uefi-nt01/Resources/DTBs/nt01.dtb --replace
             python3 device/scripts/check-memory-map.py --dtb uefi-nt01/Resources/DTBs/nt01.dtb --board device/board.toml --map device/firmware/Platforms/ZTE/nt01Pkg/Library/MemoryMapLib/MemoryMapLib.c -v || true
           fi
           EXTRA=""

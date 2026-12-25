@@ -26,19 +26,14 @@ kit = "nt01"
 page_size = 16384
 
 [components]
-# Stage-1 CI-buildable macOS 27.3 (arm64e) baseline.
-# Every listed component is compatible with macos-27.3-26C5035r and requires no
-# Xiaomi-private binaries or unmeasured NT01 driver bindings:
-#   - ArmDTPlatform, ArmCpu, AppleKeyStoreState: built by build-arm-driver.py
+# Verified live NT01 macOS 27.3 (arm64e) baseline and native hardware drivers.
+#   - ArmDTPlatform, ArmCpu: built by build-arm-driver.py
 #   - XnuPrelink, DarwinBoot, GopFramebuffer: embedded/tool/firmware stages
+#   - AppleKeyStoreState, SoftwareAES: embedded into libNativeLegacyDisplay.late.a
+#     by device:scripts/build-nt01-drivers-27.py alongside Nt01*.{c,cpp} drivers.
 #
-# Deferred until NT01 hardware inputs & ABI fixtures are ready (see porting.toml):
-#   - ShengUfs, RamBlock, VerifiedRoot: require NT01 GPT bounds + signed root
-#     policies under scripts/policies/macos-27.3-26C5035r/
-#   - SoftwareAES: requires 26C5035r class ABI binding fixture (not iOS 17)
-#   - Adreno740, NativeMetal: target Adreno 740; NT01 uses Adreno 750
-#   - ShengHidInput, ShengNovatekTouch, QcomGeniSpi: touch IC unverified on NT01
-#   - Ath12kWifi, QcaBluetooth, QcomDwc3, QcomIris, NativeIOA2Audio: stage 2+
+# Deferred until dual-system GPT split & signed root policies are staged:
+#   - ShengUfs, RamBlock, VerifiedRoot: require scripts/policies/macos-27.3-26C5035r/
 include = [
   "ArmDTPlatform",
   "ArmCpu",
@@ -46,6 +41,7 @@ include = [
   "DarwinBoot",
   "GopFramebuffer",
   "AppleKeyStoreState",
+  "SoftwareAES",
 ]
 
 [kernel]
@@ -57,27 +53,29 @@ patch_series = [
   "os:patches/xnu/series",
   "device:patches/xnu/series",
 ]
-# Ordered archive recipes run before the XNU link. Matches every build_stage="kernel"
-# component selected in [components].
+# Ordered archive recipes run before the XNU link.
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
-  "component:AppleKeyStoreState",
+  "device:scripts/build-nt01-drivers-27.py",
 ]
+
+[kernel.embedded_components]
+# Compiled against 26C5035r fixtures inside device:scripts/build-nt01-drivers-27.py.
+AppleKeyStoreState = "device:scripts/build-nt01-drivers-27.py"
+SoftwareAES = "device:scripts/build-nt01-drivers-27.py"
 
 [device_tree]
 source = "device:dts/nt01.dts"
 include_dirs = ["soc:dts"]
 
 [userdata]
-# PLACEHOLDER (must be replaced by live `sgdisk --print /dev/block/sda` output
-# via scripts/collect-device-inputs.sh + scripts/apply-device-inputs.py).
-# Keeping zero extents prevents accidental flashing onto an unverified GPT.
-first_lba = 0
-last_lba = 0
+# Verified read-only from live NT01 /dev/block/sda (sda12 userdata, 222.1 GiB).
+first_lba = 3302440
+last_lba = 61521914
 lba_bytes = 4096
 
 [firmware]
@@ -127,15 +125,14 @@ tags_offset = 0x1e00000
 pagesize = 4096
 header_version = 0
 
-# Contiguous splash reservation MUST be updated from live NT01
-# /proc/device-tree/reserved-memory/splash_region via scripts/apply-device-inputs.py
-# before booting on hardware (do not assume NX769J's 0xe3940000 applies to NT01).
-# [[bootimg.dtb_node]]
-# path = "/reserved-memory/splash_region"
-# props = [
-#   { name = "label", type = "s", value = "cont_splash_region" },
-#   { name = "reg", type = "x", value = ["0x0", "0x0", "0x0", "0x2b00000"] },
-# ]
+# Contiguous splash reservation verified read-only from live NT01
+# /proc/device-tree/reserved-memory/splash_region (0xe3940000 + 0x2b00000).
+[[bootimg.dtb_node]]
+path = "/reserved-memory/splash_region"
+props = [
+  { name = "label", type = "s", value = "cont_splash_region" },
+  { name = "reg", type = "x", value = ["0x0", "0xe3940000", "0x0", "0x2b00000"] },
+]
 
 [payload]
 volume = "NT01ESP"
@@ -155,7 +152,16 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
-  "vc-text=1",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-phase=4",
+  "offline-key-events=1",
   "aks=1",
   "aks-sls=3",
   "aks-data-identity=2",
@@ -163,6 +169,16 @@ kernel_args = [
   "apfs-boot-shim=1",
   "timebase-hz=24000000",
   "disable-watchdogd=1",
+  "backlight=1",
+  "buttons=1",
+  "cpufreq=1",
+  "touch=1",
+  "audio=1",
+  "wifi=1",
+  "bluetooth=1",
+  "usb=1",
+  "gpu-power=1",
+  "battery=1",
 ]
 
 [payload.runtime]
@@ -173,8 +189,8 @@ build = "26C5035r"
 gpu_addon = false
 data_seed_tool = "scripts/make-macos-data-seed.py"
 skip_setup = true
-# Conservative default; update after measuring NT01 userdata partition size.
-data_gib = 64
+# NT01 userdata is 222.1 GiB; 180 GiB leaves ample room for OS/SystemOS/App + reserve.
+data_gib = 180
 boot_shims = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
@@ -216,6 +232,7 @@ home-button-type = 2
 
 [package]
 unixnu = "../UniXNU"
+boot_partition_bytes = 100663296
 
 [package.defconfig]
 "macos-27.3-26C5035r" = "nt01_macos_defconfig"
