@@ -80,11 +80,11 @@ evidence = []
 id = "display"
 status = "planned"
 components = ["GopFramebuffer"]
-paths = ["package/unixnu.toml", "package/Kit.toml", "package/Nt01DisplayProbe.cpp", "package/Nt01Backlight.cpp", "package/Nt01Lp8556.h", "scripts/build-nt01-drivers-27.py", "scripts/legacy-display-26C5035r.json"]
+paths = ["package/unixnu.toml", "package/Kit.toml", "package/Nt01DisplayProbe.cpp", "package/Nt01OptionalStubs.cpp", "package/Nt01Backlight.cpp", "package/Nt01Lp8556.h", "scripts/build-nt01-drivers-27.py", "scripts/legacy-display-26C5035r.json"]
 inputs = ["Measured live NT01 panel: native portrait 1800x2880 (60/90/120/144 Hz video mode, ~312 DPI), HX8394D DSI0 0x0ae94000, TI LP8556 @ 0x2c on I2C3 (0x009a0000, SPI 472, 12-bit 0x000..0xfff)."]
 configuration = ["nt01.dsc uses 1800x2880x32; CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y links libNativeLegacyDisplay.late.a built by device:scripts/build-nt01-drivers-27.py with Nt01Backlight impersonating AppleARMBacklight under arm64e PAC."]
 procedure = ["Verify native display ABI binding and PAC vtables in build-nt01-drivers-27.py on macos-26 CI, then validate GOP and WindowServer presentation on hardware."]
-findings = ["legacy-display-26C5035r.json matches macos-27.3-26C5035r; Nt01DisplayProbe now anchors Nt01BootPolicy, installs PSCI BootReset + Gunyah watchdog keeper, and starts TSENS v2 thermal probe before cpufreq=4."]
+findings = ["legacy-display-26C5035r.json matches macos-27.3-26C5035r; run 51812871854 compiled all 29 driver objects cleanly under -Werror (33 owned / 258 native display slots). Added package/Nt01OptionalStubs.cpp with __attribute__((weak)) defaults for the 23 optional arm64e kernel link hooks (Adreno/DPU/UBWC/trace/standby/owner-root/exit-trace) until Stage-3 drivers override them."]
 completion = ["UEFI GOP displays UniXNU menu in 1800x2880, NativeLegacyDisplay publishes IOMobileFramebufferLegacy, and LP8556 backlight responds to brightness requests."]
 limits = ["Cloud compilation and live scanout validation are pending."]
 next_action = ["Trigger GitHub Actions build-macos.yml (mode=kernel-and-package, page_size=16k) and inspect build-nt01-drivers-27.py log."]

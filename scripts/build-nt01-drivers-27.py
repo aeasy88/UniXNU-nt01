@@ -40,6 +40,7 @@ NT01_C_SOURCES = [
 ]
 
 NT01_CPP_SOURCES = [
+    'Nt01OptionalStubs.cpp',
     'Nt01BootReset.cpp',
     'Nt01ThermalProbe.cpp',
     'Nt01SoftwareAesProbe.cpp',
