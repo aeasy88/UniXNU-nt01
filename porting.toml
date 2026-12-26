@@ -14,7 +14,7 @@ paths = ["board.toml", "feeds.toml", "configs/**", ".github/**", ".gitignore", "
 inputs = ["nubia Pad Pro (NT01 / PQ83P02 / qvanise) on Qualcomm SM8650 (Snapdragon 8 Gen 3), unlocked bootloader, rooted Android 15 (6.1.145 GKI), EDL 9008 package available."]
 configuration = ["Format 2 board.toml targeting macos-27.3-26C5035r with 16 KiB CPU + 4 KiB GPU hybrid default, 6 GiB Bank-1 window + Bank-0 outside adoption, sRGB gamut, empty syscfg-v2-data, 4 verified 26C5035r text_fixups, and built-in tuning args in package/Nt01BootPolicy.c."]
 procedure = ["Run scripts/check-repository.py and UniXNU/scripts/porting-record.py check, then run GitHub Actions NT01 macOS Cloud Build."]
-findings = ["UniXNU-sm8550-common (507be685956d29a7e0f256f44547b732618c5375) matches SM8650 core MMIO bases; board.toml configures Bank-1 0x180000000 window + Bank-0 adoption, header_version=4 bootimg, root_policies, and kernel_args (796 B < 1000 B) including touch=4, usb=2, native-source-storage=1, native-ufs-root=1, root-partition=unixnu, and data-persist=2. .github/workflows/build-macos.yml fetches private release assets (uefi_a.img, vendor_boot_a.img, optional novatek_ts_fw.bin), enforces check-memory-map.py and --require-vendors in mode=firmware, and passes --ramdisk none to standalone bootimg."]
+findings = ["UniXNU-sm8550-common (507be685956d29a7e0f256f44547b732618c5375) matches SM8650 core MMIO bases; board.toml configures Bank-1 0x180000000 window + Bank-0 adoption, header_version=4 uncompressed (kernel_compression=none, append_dtb=false) bootimg, root_policies, and kernel_args (810 B < 1000 B) including touch=4, usb=2, native-source-storage=1, native-ufs-root=1, root-partition=unixnu, data-persist=2, and autoreset=180. .github/workflows/build-macos.yml fetches private release assets (uefi_a.img, vendor_boot_a.img, optional novatek_ts_fw.bin), runs check-memory-map.py and conditional --require-vendors (when NT01_VENDOR_HW=1), invokes scripts/sign-nt01-boot-avb.py to emit boot-avb-96m.img in both firmware and full modes, and uploads boot-avb-96m.img with built images."]
 completion = ["Companion pins resolve cleanly, defconfig merges with arch/os fragments without errors, and CI static checks pass."]
 limits = ["Device hardware measurements (userdata GPT, splash_region, panel orientation, SOC_TYPE) are pending read-only collection via scripts/collect-device-inputs.sh."]
 next_action = ["Push repository to GitHub and trigger NT01 macOS Cloud Build (mode=check, then mode=kernel)."]
@@ -164,7 +164,7 @@ evidence = []
 id = "packaging"
 status = "planned"
 components = ["XnuPrelink"]
-paths = ["scripts/package.sh", "scripts/check-repository.py", "scripts/test_nt01_drivers.py"]
+paths = ["scripts/package.sh", "scripts/check-repository.py", "scripts/test_nt01_drivers.py", "scripts/sign-nt01-boot-avb.py"]
 inputs = ["Pinned UniXNU core (ccd2dc1b4e25d518e007812f39ce375164c8cebe), macOS 27.3 (26C5035r) IPSW, and GitHub Actions macos-26 runner."]
 configuration = ["scripts/package.sh copied verbatim from UniXNU/templates/package.sh; [package.defconfig] maps macos-27.3-26C5035r to nt01_macos_defconfig; payload size 256 MiB."]
 procedure = ["Trigger .github/workflows/build-macos.yml (mode=kernel, package, firmware, or full) or scripts/package.sh on a macOS runner."]
