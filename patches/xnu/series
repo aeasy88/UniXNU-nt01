@@ -5,3 +5,4 @@
 0002-nt01-cpu-idle-mach.patch
 0003-nt01-amp-edge-scheduler.patch
 0004-nt01-psci-idle.patch
+0005-nt01-kernel-stack-shift.patch
