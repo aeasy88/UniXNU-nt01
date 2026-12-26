@@ -132,6 +132,8 @@ kernel_offset = 0x8000
 tags_offset = 0x1e00000
 pagesize = 4096
 header_version = 4
+kernel_compression = "none"
+append_dtb = false
 embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 ramdisk_max_bytes = 199229440
@@ -210,6 +212,7 @@ kernel_args = [
   "native-ufs-root=1",
   "root-partition=unixnu",
   "data-persist=2",
+  "autoreset=180",
 ]
 # Verified 26C5035r signed-text fixups applied after code-signing validation:
 # 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (BGRA instead of RGhA under vmm-present)

@@ -2,7 +2,9 @@ APRIORI DXE {
   INF MdeModulePkg/Core/Dxe/DxeMain.inf
   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/EnvDxe/EnvDxe.inf
+!endif
 
   INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
   INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
@@ -12,6 +14,7 @@ APRIORI DXE {
   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
@@ -33,29 +36,45 @@ APRIORI DXE {
   INF Binaries/nt01/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+!endif
 
   INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/PmicDxe/PmicDxeLa.inf
+!endif
 
   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+!endif
 
   INF FatPkg/EnhancedFatDxe/Fat.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/TzDxe/TzDxeLA.inf
+!endif
 
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/FeatureEnablerDxe/FeatureEnablerDxe.inf
+!endif
+!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+  INF Binaries/nt01/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
+!else
+  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+!endif
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/PILDxe/PILDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+!endif
 
   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
@@ -67,6 +86,7 @@ APRIORI DXE {
   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
@@ -75,23 +95,18 @@ APRIORI DXE {
   INF Binaries/nt01/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+!endif
 
   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
-
-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
-  INF Binaries/nt01/QcomPkg/Drivers/DisplayDxe/DisplayDxe.inf
-!else
-  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
-!endif
-
   INF Binaries/nt01/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
   INF Binaries/nt01/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
@@ -99,11 +114,14 @@ APRIORI DXE {
   INF Binaries/nt01/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/UCDxe/UCDxe.inf
   INF Binaries/nt01/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+!endif
 
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   INF Binaries/nt01/QcomPkg/Drivers/RscDxe/RscDxe.inf
+!endif
 }

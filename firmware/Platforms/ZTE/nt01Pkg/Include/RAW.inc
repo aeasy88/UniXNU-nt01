@@ -1,7 +1,9 @@
+!if $(NT01_VENDOR_HW) == 1
   FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
     SECTION UI = "SecParti.cfg"
     SECTION RAW = Binaries/nt01/RawFiles/SecParti.cfg
   }
+!endif
 
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
   FILE FREEFORM = E17D8804-9D2A-4607-A840-517D03D9ECFA {
@@ -235,6 +237,7 @@
   }
 !endif
 
+!if $(NT01_VENDOR_HW) == 1
   FILE FREEFORM = 21E9BDD9-6C3F-4F10-84A5-BBEC322741F1 {
     SECTION UI = "uefipil.cfg"
     SECTION RAW = Binaries/nt01/RawFiles/uefipil.cfg
@@ -244,3 +247,4 @@
     SECTION UI = "QcomChargerCfg.cfg"
     SECTION RAW = Binaries/nt01/RawFiles/QcomChargerCfg.cfg
   }
+!endif

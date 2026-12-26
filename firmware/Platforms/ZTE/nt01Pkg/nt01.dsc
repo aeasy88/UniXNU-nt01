@@ -29,6 +29,13 @@
   USE_CUSTOM_DISPLAY_DRIVER      = 0
 
   #
+  # 0 = Mu/Silicium drivers only. The previous stage's display keeps scanning
+  #     out on 0xE3940000 so the UEFI log and UniXNU boot menu stay visible.
+  # 1 = also load stock NT01 vendor DXEs (currently blanks the panel on NT01).
+  #
+  NT01_VENDOR_HW                 = 0
+
+  #
   # LanaiPkg SOC_TYPE mapping:
   #   0 = SM8650-AA   (3.00 GHz, 8 cores)
   #   1 = SM8650-Q-AA (6 cores)
@@ -37,6 +44,10 @@
   SOC_TYPE                       = 2
 
 !include LanaiPkg/LanaiPkg.dsc.inc
+
+!if ($(USE_CUSTOM_DISPLAY_DRIVER) == 1) && ($(NT01_VENDOR_HW) == 0)
+  !error The stock DisplayDxe chain needs NT01_VENDOR_HW = 1
+!endif
 
 [PcdsFixedAtBuild]
   # DDR base (verify against live /proc/iomem before first boot).
@@ -59,9 +70,15 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|1800
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2880
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferFontScale|3
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|0
 
   # Platform PEI
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
+!if $(NT01_VENDOR_HW) == 0
+  # Skip scanning the stock UEFI leftover FD window when vendor DXEs are disabled.
+  gQcomPkgTokenSpaceGuid.PcdBuildXblHobs|FALSE
+!endif
 
   # AdvancedLogDxe QR export label.
   gUniXNUPkgTokenSpaceGuid.PcdUniXNUDeviceModel|"nt01"

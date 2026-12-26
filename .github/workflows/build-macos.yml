@@ -228,7 +228,9 @@ jobs:
             fi
             EXTRA=""
             if [ "$REQUIRE_VENDORS" = "true" ] || [ -f "$RUNNER_TEMP/uefi.img" ]; then
-              EXTRA="--require-vendors"
+              if grep -q 'NT01_VENDOR_HW.*=.*1' device/firmware/Platforms/ZTE/nt01Pkg/nt01.dsc; then
+                EXTRA="--require-vendors"
+              fi
             fi
             python3 device/scripts/check-nt01-firmware.py --uefi uefi-nt01 --device device $EXTRA
           fi
@@ -276,10 +278,17 @@ jobs:
         run: |
           cd UniXNU
           ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-nt01
-          if [ "${{ inputs.mode }}" = "firmware" ] && [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
-            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb --ramdisk none
-            ls -lh out/nt01/macos-27.3-26C5035r/*/boot/boot.img out/nt01/macos-27.3-26C5035r/*/boot/boot.json
-            cat out/nt01/macos-27.3-26C5035r/*/boot/boot.json
+          if [ "${{ inputs.mode }}" = "firmware" ]; then
+            DTB_ARG=()
+            if [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
+              DTB_ARG=(--dtb ../uefi-nt01/Resources/DTBs/nt01.dtb)
+            fi
+            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 "${DTB_ARG[@]}" --ramdisk none
+            BOOT_IMG=$(echo out/nt01/macos-27.3-26C5035r/*/boot/boot.img)
+            BOOT_DIR=$(dirname "$BOOT_IMG")
+            python3 ../device/scripts/sign-nt01-boot-avb.py --input "$BOOT_IMG" --output "$BOOT_DIR/boot-avb-96m.img"
+            ls -lh "$BOOT_IMG" "$BOOT_DIR/boot-avb-96m.img" "$BOOT_DIR/boot.json"
+            cat "$BOOT_DIR/boot.json"
           fi
 
       - name: Build kernel + payload + boot.img (full mode)
@@ -298,11 +307,15 @@ jobs:
           # --init-data requires kernel and payload in the same invocation so the new
           # Data volume UUID is bound into the kernel config before compilation.
           ./unixnu build kernel payload -D ../device --os macos-27 --uefi ../uefi-nt01 --unique-chip-id "$SEED" "${EXTRA[@]}"
+          DTB_ARG=()
           if [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
-            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb
-          else
-            echo "::warning::uefi-nt01/Resources/DTBs/nt01.dtb missing (set NT01_VENDOR_BOOT_IMG_URL secret); skipping bootimg."
+            DTB_ARG=(--dtb ../uefi-nt01/Resources/DTBs/nt01.dtb)
           fi
+          ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 "${DTB_ARG[@]}"
+          BOOT_IMG=$(echo out/nt01/macos-27.3-26C5035r/*/boot/boot.img)
+          BOOT_DIR=$(dirname "$BOOT_IMG")
+          python3 ../device/scripts/sign-nt01-boot-avb.py --input "$BOOT_IMG" --output "$BOOT_DIR/boot-avb-96m.img"
+          ls -lh "$BOOT_IMG" "$BOOT_DIR/boot-avb-96m.img" "$BOOT_DIR/boot.json"
 
       - name: Collect sanitized build logs
         if: always() && steps.cfg.outputs.work != ''
@@ -332,6 +345,7 @@ jobs:
             ${{ steps.cfg.outputs.work }}/kernel/kernel.macho
             ${{ steps.cfg.outputs.work }}/payload/payload.img
             ${{ steps.cfg.outputs.work }}/boot/boot.img
+            ${{ steps.cfg.outputs.work }}/boot/boot-avb-96m.img
             ${{ steps.cfg.outputs.work }}/boot/boot.json
             uefi-nt01/Build/nt01Pkg/*/FV/SILICIUM_UEFI.fd
 

@@ -28,24 +28,58 @@ import sys
 import tomllib
 from pathlib import Path
 
-def vendor_drivers(uefi: Path, device: Path) -> list[str]:
-    """The vendor modules the firmware needs, read from the platform's includes.
+def active_include_lines(path: Path, defines: dict[str, int]) -> list[str]:
+    """Evaluate simple !if / !else / !endif blocks against DSC integer defines."""
+    keep = [True]
+    out: list[str] = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        word = line.strip()
+        if word.startswith('!if'):
+            match = re.fullmatch(r'!if\s+\$\((\w+)\)\s*==\s*(\d+)', word)
+            if not match or match.group(1) not in defines:
+                keep.append(keep[-1])
+            else:
+                keep.append(keep[-1] and defines[match.group(1)] == int(match.group(2)))
+        elif word == '!else':
+            if len(keep) > 1:
+                keep[-1] = keep[-2] and not keep[-1]
+        elif word == '!endif':
+            if len(keep) > 1:
+                keep.pop()
+        elif keep[-1]:
+            out.append(line)
+    return out
 
-    APRIORI.inc, DXE.inc and RAW.inc all pull from Binaries/<device>, and
-    APRIORI.inc names one that DXE.inc has commented out, so reading one of the
-    three under-counts the set. Some modules are in a family directory that
-    differs from the INF name -- TzDxe/ScmDxeCompat.inf sits beside
-    TzDxe/TzDxeLA.inf, and PmicDxe/PmicDxeLa.inf is not PmicDxeLa/PmicDxeLa.inf.
-    A hardcoded list here held a subset and named the wrong paths for exactly
-    those, so the set comes from the files that state it.
+
+def dsc_vendor_switches(uefi: Path, device: Path) -> dict[str, int]:
+    """Read NT01_VENDOR_HW / USE_CUSTOM_DISPLAY_DRIVER integer defines from nt01.dsc."""
+    values = {'NT01_VENDOR_HW': 1, 'USE_CUSTOM_DISPLAY_DRIVER': 0}
+    for candidate in (uefi / 'Platforms/ZTE/nt01Pkg/nt01.dsc',
+                      device / 'firmware/Platforms/ZTE/nt01Pkg/nt01.dsc'):
+        if not candidate.is_file():
+            continue
+        parsed = parse_edk2_defines(candidate)
+        for key in ('NT01_VENDOR_HW', 'USE_CUSTOM_DISPLAY_DRIVER'):
+            if key in parsed and parsed[key].isdigit():
+                values[key] = int(parsed[key])
+        break
+    return values
+
+
+def vendor_drivers(uefi: Path, device: Path) -> list[str] | None:
+    """The active vendor modules the firmware needs, read from the platform's includes.
+
+    Evaluates NT01_VENDOR_HW / USE_CUSTOM_DISPLAY_DRIVER conditionals from nt01.dsc
+    so NT01_VENDOR_HW = 0 (Mu/Silicium-only mode) does not require stock DXEs.
     """
+    defines = dsc_vendor_switches(uefi, device)
     for candidate in (uefi / 'Platforms/ZTE/nt01Pkg/Include',
                       device / 'firmware/Platforms/ZTE/nt01Pkg/Include'):
         if not candidate.is_dir():
             continue
         out = []
         for include in sorted(candidate.glob('*.inc')):
-            for line in include.read_text(encoding='utf-8').splitlines():
+            for line in active_include_lines(include, defines):
                 stripped = line.strip()
                 if not stripped.startswith('INF Binaries/'):
                     continue
@@ -54,7 +88,7 @@ def vendor_drivers(uefi: Path, device: Path) -> list[str]:
                 if marker in relative and relative.split(marker, 1)[1] not in out:
                     out.append(relative.split(marker, 1)[1])
         return out
-    return []
+    return None
 
 # Modules the UniXNU boot chain needs, on top of the vendor set.
 UNIXNU_MODULES = (
@@ -194,8 +228,11 @@ def check_modules(uefi: Path, pkg: Path, check: Check) -> None:
 def check_vendors(uefi: Path, device: Path, check: Check, require: bool) -> None:
     root = uefi / 'Binaries/nt01'
     drivers = vendor_drivers(uefi, device)
-    if not drivers:
+    if drivers is None:
         check.problems.append('the platform Include/ directory is missing, so the vendor set is unknown')
+        return
+    if not drivers:
+        check.note('vendor DXE drivers: 0 required (NT01_VENDOR_HW = 0, Mu/Silicium drivers only)')
         return
     present = [driver for driver in drivers if (root / driver).is_file()]
     missing = [driver for driver in drivers if driver not in present]
