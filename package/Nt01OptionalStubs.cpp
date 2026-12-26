@@ -11,9 +11,9 @@
 extern "C" {
 
 // XNU core optional hooks (kern_exit.o, mac_vfs.o, vfs_syscalls.o)
+// Note: native_owner_root_accepted and native_owner_root_mount_device are now
+// defined by XNU bsd/kern/bsd_init.c under CONFIG_XNU_OWNER_ROOT_AUDIT=y.
 volatile int native_gpu_addon_stage = 0;
-volatile int native_owner_root_accepted = 0;
-volatile dev_t native_owner_root_mount_device = static_cast<dev_t>(-1);
 void native_exit_trace(int pid, const char *name, int status) {
     (void)pid;
     (void)name;

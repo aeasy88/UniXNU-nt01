@@ -28,7 +28,8 @@ class TestNt01Drivers(unittest.TestCase):
     def test_hardware_constants_match_live_measurements(self) -> None:
         defs = parse_defines(PKG / 'Nt01Hardware.h')
         self.assertEqual(defs['NT01_SOC_ID'], 577)
-        self.assertEqual(defs['NT01_TLMM_BASE'], 0x0f000000)
+        self.assertEqual(defs['NT01_TLMM_BASE'], 0x0f100000)
+        self.assertEqual(defs['NT01_TLMM_SIZE'], 0x00300000)
         self.assertEqual(defs['NT01_GMU_BASE'], 0x03d69000)
         self.assertEqual(defs['NT01_EPSS_DOMAIN_COUNT'], 4)
         self.assertEqual(defs['NT01_EPSS_DOMAIN0_BASE'], 0x17d91000)
@@ -54,6 +55,12 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertEqual(defs['NT01_AW882XX_ADDR3'], 0x37)
         self.assertEqual(defs['NT01_TOUCH_IRQ_GPIO'], 162)
         self.assertEqual(defs['NT01_TOUCH_SPI_MAX_HZ'], 9600000)
+        self.assertEqual(defs['NT01_TOUCH_ABS_X_MAX'], 18000)
+        self.assertEqual(defs['NT01_TOUCH_ABS_Y_MAX'], 28800)
+        self.assertEqual(defs['NT01_TOUCH_FW_SIZE'], 245760)
+        self.assertEqual(defs['NT01_DWC3_SPI'], 133)
+        self.assertEqual(defs['NT01_DWC3_SMMU_SID'], 0x40)
+        self.assertEqual(defs['NT01_PM8550B_EUSB2_PPID'], 0x7fd)
         self.assertEqual(defs['NT01_WLAN_VENDOR_ID'], 0x17cb)
         self.assertEqual(defs['NT01_WLAN_DEVICE_ID'], 0x1107)
         self.assertEqual(defs['NT01_BATTERY_CAPACITY_MAH'], 10100)
@@ -94,6 +101,16 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('cpufreq=4', board['payload']['kernel_args'])
         self.assertIn('thermal=1', board['payload']['kernel_args'])
         self.assertIn('uefi-watchdog=1', board['payload']['kernel_args'])
+        self.assertIn('touch=4', board['payload']['kernel_args'])
+        self.assertIn('usb=2', board['payload']['kernel_args'])
+        self.assertIn('native-source-storage=1', board['payload']['kernel_args'])
+        self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
+        self.assertIn('root-partition=unixnu', board['payload']['kernel_args'])
+        self.assertIn('data-persist=2', board['payload']['kernel_args'])
+        self.assertEqual(board['bootimg']['image']['header_version'], 4)
+        self.assertTrue(board['bootimg']['image']['embed_ramdisk_in_kernel'])
+        for comp in ('ShengUfs', 'VerifiedRoot', 'RamBlock'):
+            self.assertIn(comp, board['components']['include'])
 
     def test_lp8556_encoding_and_nits_curve(self) -> None:
         # Mirror Nt01Lp8556.h inline math and verify header defines expected regs.
@@ -133,8 +150,91 @@ class TestNt01Drivers(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('build_nt01_drivers_27', SCRIPTS / 'build-nt01-drivers-27.py')
         assert spec and spec.loader
         text = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
+        text += (SCRIPTS / 'build-nt01-source-storage.py').read_text(encoding='utf-8')
         for src in sorted(PKG.glob('*.c')) + sorted(PKG.glob('*.cpp')):
-            self.assertIn(src.name, text, f'{src.name} not wired into build-nt01-drivers-27.py')
+            self.assertIn(src.name, text, f'{src.name} not wired into driver/storage builders')
+
+    def test_no_bare_weak_definitions_in_package(self) -> None:
+        for src in sorted(PKG.glob('*.c')) + sorted(PKG.glob('*.cpp')):
+            for lineno, line in enumerate(src.read_text(encoding='utf-8').splitlines(), 1):
+                code = line.split('//', 1)[0]
+                self.assertNotIn('__attribute__((weak))', code, f'{src.name}:{lineno} emits N_WEAK_DEF import on arm64e')
+                self.assertNotIn('__attribute__((weak,', code, f'{src.name}:{lineno} emits N_WEAK_DEF import on arm64e')
+
+    def test_hid_and_xhci_slot_headers_match_json(self) -> None:
+        hid_json = json.loads((SCRIPTS / 'hid-device-26C5035r.json').read_text(encoding='utf-8'))
+        hid_hdr = (PKG / 'Nt01HidSlots.h').read_text(encoding='utf-8')
+        hid_vals = [int(m, 16) for m in re.findall(r'0x[0-9a-fA-F]{4}', hid_hdr.split('nt01_hid_slot_diversity', 1)[1])]
+        self.assertEqual(len(hid_vals), 334)
+        self.assertEqual(hid_vals, [int(d, 16) for _, d in hid_json['slots']])
+        self.assertIn('#define NT01_HID_INSTANCE_BYTES    0xd0u', hid_hdr)
+        self.assertIn('#define NT01_HID_METACLASS_VA      0xfffffff00cc24958ULL', hid_hdr)
+        self.assertIn('#define NT01_HID_C2_VA             0xfffffff00ab353f0ULL', hid_hdr)
+
+        xhci_json = json.loads((SCRIPTS / 'usb-xhci-26C5035r.json').read_text(encoding='utf-8'))
+        xhci_hdr = (PKG / 'Nt01UsbOtgAbi.h').read_text(encoding='utf-8')
+        xhci_vals = [int(m, 16) for m in re.findall(r'0x[0-9a-fA-F]{4}', xhci_hdr.split('nt01_xhci_slot_diversity', 1)[1])]
+        self.assertEqual(len(xhci_vals), 427)
+        self.assertEqual(xhci_vals, [int(d, 16) for _, d in xhci_json['slots']])
+        self.assertIn('#define NT01_XHCI_INSTANCE_BYTES     0xf88u', xhci_hdr)
+        self.assertIn('#define NT01_XHCI_METACLASS_VA       0xfffffff00cc7c3f8ULL', xhci_hdr)
+        self.assertIn('#define NT01_XHCI_C2_VA              0xfffffff00b454978ULL', xhci_hdr)
+
+    def test_signed_root_policies_valid(self) -> None:
+        import hashlib
+        pol_dir = SCRIPTS / 'policies/macos-27.3-26C5035r'
+        keys = set()
+        for name in ('OS', 'SystemOS', 'App'):
+            sub = pol_dir / name
+            hdr = (sub / 'manifest.header.bin').read_bytes()
+            key = (sub / 'trusted-key.bin').read_bytes()
+            ver = json.loads((sub / 'verification.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(hdr), 544)
+            self.assertEqual(len(key), 395)
+            self.assertTrue(ver['real_c_signature_and_block_verification'])
+            self.assertEqual(hdr[56:88].hex(), ver['image_sha256'])
+            self.assertEqual(hashlib.sha256(key).hexdigest(), ver['trusted_key_sha256'])
+            keys.add(key)
+        self.assertEqual(len(keys), 1)
+
+    def test_ufs_patch_has_valid_unified_hunks_and_lf(self) -> None:
+        patch = REPO / 'patches/ufs/0001-nt01-sm8650-ufs4-dualboot.patch'
+        raw = patch.read_bytes()
+        self.assertNotIn(b'\r', raw)
+        lines = raw.decode('utf-8').splitlines()
+        hunk_re = re.compile(r'^@@ -(\d+),(\d+) \+(\d+),(\d+) @@')
+        hunks = 0
+        i = 0
+        while i < len(lines):
+            m = hunk_re.match(lines[i])
+            if not m:
+                i += 1
+                continue
+            hunks += 1
+            old_exp, new_exp = int(m.group(2)), int(m.group(4))
+            old_act = new_act = 0
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith(('@@ ', 'diff --git ', '--- ', '+++ ')):
+                ch = lines[j][:1]
+                if ch == '-': old_act += 1
+                elif ch == '+': new_act += 1
+                elif ch == ' ' or lines[j] == '': old_act += 1; new_act += 1
+                j += 1
+            self.assertEqual(old_act, old_exp, f'{patch.name}:{i + 1} old count mismatch')
+            self.assertEqual(new_act, new_exp, f'{patch.name}:{i + 1} new count mismatch')
+            i = j
+        self.assertGreater(hunks, 0)
+
+    def test_hid_touch_and_pen_descriptor_bit_lengths(self) -> None:
+        src = (PKG / 'Nt01Hid.c').read_text(encoding='utf-8')
+        # Count bytes for Report ID 3 (10 fingers * 48 bits + 8 bits count = 488 bits = 61 B payload).
+        self.assertIn('NT01_FINGER_DESC, NT01_FINGER_DESC', src)
+        self.assertEqual(src.count('NT01_FINGER_DESC,'), 10)
+        self.assertIn('0x09u, 0x47u', src)  # Touch Valid (confidence) usage
+        self.assertIn('0x09u, 0x54u', src)  # Contact Count usage
+        self.assertIn('flags = c->active ? 0x03u : 0x02u;', src)
+        self.assertIn('0x26u, 0x50u, 0x46u', src)  # 18000 logical X max for stylus
+        self.assertIn('0x26u, 0x80u, 0x70u', src)  # 28800 logical Y max for stylus
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'

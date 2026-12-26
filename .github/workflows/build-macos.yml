@@ -191,29 +191,54 @@ jobs:
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           df -h "$GITHUB_WORKSPACE"
 
-      - name: Prepare uefi-nt01 overlay & optional vendor dumps
-        if: inputs.mode == 'firmware' || inputs.mode == 'full'
+      - name: Prepare uefi-nt01 overlay & private firmware inputs
+        if: inputs.mode == 'firmware' || inputs.mode == 'full' || inputs.mode == 'kernel' || inputs.mode == 'kernel-and-package'
         env:
+          BUILD_MODE: ${{ inputs.mode }}
           UEFI_IMG_URL: ${{ secrets.NT01_UEFI_IMG_URL }}
           VENDOR_BOOT_URL: ${{ secrets.NT01_VENDOR_BOOT_IMG_URL }}
           REQUIRE_VENDORS: ${{ inputs.require_vendors }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cp -R device/firmware/. uefi-nt01/
-          if [ -n "$UEFI_IMG_URL" ]; then
+          if [ -n "$UEFI_IMG_URL" ] && { [ "$BUILD_MODE" = "firmware" ] || [ "$BUILD_MODE" = "full" ]; }; then
             echo "::add-mask::$UEFI_IMG_URL"
             curl -fsSL --retry 3 "$UEFI_IMG_URL" -o "$RUNNER_TEMP/uefi.img"
-            python3 device/scripts/extract-uefi-drivers.py --image "$RUNNER_TEMP/uefi.img" --layout uefi-nt01 --require
           fi
-          if [ -n "$VENDOR_BOOT_URL" ]; then
+          if [ -n "$VENDOR_BOOT_URL" ] && { [ "$BUILD_MODE" = "firmware" ] || [ "$BUILD_MODE" = "full" ]; }; then
             echo "::add-mask::$VENDOR_BOOT_URL"
             curl -fsSL --retry 3 "$VENDOR_BOOT_URL" -o "$RUNNER_TEMP/vendor_boot.img"
-            mkdir -p uefi-nt01/Resources/DTBs
-            python3 device/scripts/extract-firmware-dtb.py --vendor-boot "$RUNNER_TEMP/vendor_boot.img" --tree 4 --output uefi-nt01/Resources/DTBs/nt01.dtb --replace
-            python3 device/scripts/check-memory-map.py --dtb uefi-nt01/Resources/DTBs/nt01.dtb --board device/board.toml --map device/firmware/Platforms/ZTE/nt01Pkg/Library/MemoryMapLib/MemoryMapLib.c -v || true
           fi
-          EXTRA=""
-          if [ "$REQUIRE_VENDORS" = "true" ]; then EXTRA="--require-vendors"; fi
-          python3 device/scripts/check-nt01-firmware.py --uefi uefi-nt01 --device device $EXTRA
+          if [ "$BUILD_MODE" = "firmware" ] || [ "$BUILD_MODE" = "full" ]; then
+            if [ ! -f "$RUNNER_TEMP/uefi.img" ]; then
+              gh release download nt01-private-inputs-v1 -R "${{ github.repository }}" -p uefi_a.img -D "$RUNNER_TEMP" --clobber || true
+              [ -f "$RUNNER_TEMP/uefi_a.img" ] && mv "$RUNNER_TEMP/uefi_a.img" "$RUNNER_TEMP/uefi.img"
+            fi
+            if [ ! -f "$RUNNER_TEMP/vendor_boot.img" ]; then
+              gh release download nt01-private-inputs-v1 -R "${{ github.repository }}" -p vendor_boot_a.img -D "$RUNNER_TEMP" --clobber || true
+              [ -f "$RUNNER_TEMP/vendor_boot_a.img" ] && mv "$RUNNER_TEMP/vendor_boot_a.img" "$RUNNER_TEMP/vendor_boot.img"
+            fi
+            cp -R device/firmware/. uefi-nt01/
+            if [ -f "$RUNNER_TEMP/uefi.img" ]; then
+              python3 device/scripts/extract-uefi-drivers.py --image "$RUNNER_TEMP/uefi.img" --layout uefi-nt01 --require
+            fi
+            if [ -f "$RUNNER_TEMP/vendor_boot.img" ]; then
+              mkdir -p uefi-nt01/Resources/DTBs
+              python3 device/scripts/extract-firmware-dtb.py --vendor-boot "$RUNNER_TEMP/vendor_boot.img" --tree 4 --output uefi-nt01/Resources/DTBs/nt01.dtb --replace
+              python3 device/scripts/check-memory-map.py --dtb uefi-nt01/Resources/DTBs/nt01.dtb --board device/board.toml --map device/firmware/Platforms/ZTE/nt01Pkg/Library/MemoryMapLib/MemoryMapLib.c -v
+            fi
+            EXTRA=""
+            if [ "$REQUIRE_VENDORS" = "true" ] || [ -f "$RUNNER_TEMP/uefi.img" ]; then
+              EXTRA="--require-vendors"
+            fi
+            python3 device/scripts/check-nt01-firmware.py --uefi uefi-nt01 --device device $EXTRA
+          fi
+          if [ "$BUILD_MODE" = "kernel" ] || [ "$BUILD_MODE" = "kernel-and-package" ] || [ "$BUILD_MODE" = "full" ]; then
+            gh release download nt01-private-inputs-v1 -R "${{ github.repository }}" -p novatek_ts_fw.bin -D "$RUNNER_TEMP" --clobber || true
+            if [ -f "$RUNNER_TEMP/novatek_ts_fw.bin" ]; then
+              echo "NT01_TOUCH_FW_PATH=$RUNNER_TEMP/novatek_ts_fw.bin" >> "$GITHUB_ENV"
+              ls -lh "$RUNNER_TEMP/novatek_ts_fw.bin"
+            fi
+          fi
 
       - name: Select defconfig and fetch pinned sources
         id: cfg
@@ -246,11 +271,16 @@ jobs:
           cd UniXNU
           ./unixnu build package -D ../device --os macos-27
 
-      - name: Build uefi-nt01 firmware (SILICIUM_UEFI.fd)
+      - name: Build uefi-nt01 firmware (SILICIUM_UEFI.fd & boot.img)
         if: inputs.mode == 'firmware' || inputs.mode == 'full'
         run: |
           cd UniXNU
           ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-nt01
+          if [ "${{ inputs.mode }}" = "firmware" ] && [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
+            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb
+            ls -lh out/nt01/macos-27.3-26C5035r/*/boot/boot.img out/nt01/macos-27.3-26C5035r/*/boot/boot.json
+            cat out/nt01/macos-27.3-26C5035r/*/boot/boot.json
+          fi
 
       - name: Build kernel + payload + boot.img (full mode)
         if: inputs.mode == 'full'
@@ -308,5 +338,5 @@ jobs:
       - name: Cleanup proprietary inputs
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/uefi.img" "$RUNNER_TEMP/vendor_boot.img"
+          rm -f "$RUNNER_TEMP/uefi.img" "$RUNNER_TEMP/vendor_boot.img" "$RUNNER_TEMP/uefi_a.img" "$RUNNER_TEMP/vendor_boot_a.img" "$RUNNER_TEMP/novatek_ts_fw.bin"
           rm -rf UniXNU/out/ipsw UniXNU/out/feeds uefi-nt01/Binaries/nt01

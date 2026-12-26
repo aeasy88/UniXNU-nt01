@@ -35,6 +35,9 @@ NT01_C_SOURCES = [
     'Nt01BootPolicy.c',
     'Nt01Rpmh.c',
     'Nt01GeniI2c.c',
+    'Nt01GeniSpi.c',
+    'Nt01Novatek.c',
+    'Nt01Hid.c',
     'Nt01Aw882xx.c',
     'Nt01WcnPower.c',
 ]
@@ -51,14 +54,17 @@ NT01_CPP_SOURCES = [
     'Nt01AudioProbe.cpp',
     'Nt01WifiProbe.cpp',
     'Nt01BluetoothProbe.cpp',
-    'Nt01UsbProbe.cpp',
     'Nt01GpuProbe.cpp',
 ]
 
 NT01_LATE_CPP_SOURCES = [
     'Nt01Backlight.cpp',
     'Nt01BatteryProbe.cpp',
+    'Nt01UsbProbe.cpp',
 ]
+
+NT01_TOUCH_FW_SIZE = 245760
+NT01_TOUCH_FW_SHA256 = '9d50047d32f26cf5840f398cff59402f46c8553ef310df4381fa3f002914966a'
 
 
 def run(cmd, **kw):
@@ -168,6 +174,14 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     abi_path = FIXTURES / f'legacy-display-{build}.json'
     abi = json.loads(abi_path.read_text(encoding='utf-8'))
+    hid_abi_path = FIXTURES / f'hid-device-{build}.json'
+    xhci_abi_path = FIXTURES / f'usb-xhci-{build}.json'
+    hid_abi = json.loads(hid_abi_path.read_text(encoding='utf-8'))
+    xhci_abi = json.loads(xhci_abi_path.read_text(encoding='utf-8'))
+    require(hid_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'HID fixture kernelcache mismatch')
+    require(xhci_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'XHCI fixture kernelcache mismatch')
+    require(len(hid_abi['slots']) == 334 and int(hid_abi['instance_size'], 16) == 0xd0, 'IOHIDDevice fixture mismatch')
+    require(len(xhci_abi['slots']) == 427 and int(xhci_abi['instance_size'], 16) == 0xf88, 'AppleUSBXHCI fixture mismatch')
     base_slots = abi.get('base_slots', 168)
     slide = int(abi['collection_slide'], 16)
     slots = [(int(t, 16), int(d, 16)) for t, d in abi['slots']]
@@ -471,6 +485,35 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         compile_unit(c_rec, PACKAGE / name, dst, ('-mgeneral-regs-only',))
         archive_objs.append(dst)
 
+    # Optional embedded Novatek NT36532 host-download firmware (never committed to Git).
+    fw_env = os.environ.get('NT01_TOUCH_FW_PATH', '').strip()
+    fw_src = board_dir / 'Nt01NovatekFw.c'
+    if fw_env and Path(fw_env).is_file():
+        fw_bytes = Path(fw_env).read_bytes()
+        fw_sha = hashlib.sha256(fw_bytes).hexdigest()
+        require(len(fw_bytes) == NT01_TOUCH_FW_SIZE and fw_sha == NT01_TOUCH_FW_SHA256,
+                f'NT01_TOUCH_FW_PATH mismatch: size={len(fw_bytes)} sha256={fw_sha}')
+        rows = [','.join(str(b) for b in fw_bytes[i:i + 24]) for i in range(0, len(fw_bytes), 24)]
+        fw_src.write_text(
+            '#include <stddef.h>\n#include <stdint.h>\n'
+            '__attribute__((section("__DATA,__firmware"))) const uint8_t nt01_novatek_fw[] = {\n'
+            + ',\n'.join(rows) + '\n};\n'
+            f'const size_t nt01_novatek_fw_size = {len(fw_bytes)}u;\n',
+            encoding='utf-8',
+        )
+        print(f'NT01 Touch firmware embedded: {len(fw_bytes)} bytes ({fw_sha[:12]}...)')
+    else:
+        fw_src.write_text(
+            '#include <stddef.h>\n#include <stdint.h>\n'
+            'const uint8_t nt01_novatek_fw[1] = {0};\n'
+            'const size_t nt01_novatek_fw_size = 0u;\n',
+            encoding='utf-8',
+        )
+        print('NT01 Touch firmware absent; embedded 0-byte placeholder')
+    fw_obj = board_dir / 'Nt01NovatekFw.o'
+    compile_unit(c_rec, fw_src, fw_obj, ('-mgeneral-regs-only',))
+    archive_objs.append(fw_obj)
+
     for name in NT01_CPP_SOURCES:
         dst = board_dir / (Path(name).stem + '.o')
         compile_unit(cpp_rec, PACKAGE / name, dst, cpp_extra)
@@ -519,6 +562,14 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         PACKAGE / 'Nt01Rpmh.h',
         PACKAGE / 'Nt01Thermal.h',
         PACKAGE / 'Nt01PowerPolicy.h',
+        PACKAGE / 'Nt01HidSlots.h',
+        PACKAGE / 'Nt01UsbOtgAbi.h',
+        PACKAGE / 'Nt01Usb3Phy.h',
+        PACKAGE / 'Nt01GeniSpi.h',
+        PACKAGE / 'Nt01Novatek.h',
+        PACKAGE / 'Nt01Hid.h',
+        hid_abi_path,
+        xhci_abi_path,
         *[PACKAGE / n for n in (NT01_C_SOURCES + NT01_CPP_SOURCES + NT01_LATE_CPP_SOURCES)],
     ]
 

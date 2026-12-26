@@ -32,8 +32,8 @@ page_size = 16384
 #   - AppleKeyStoreState, SoftwareAES: embedded into libNativeLegacyDisplay.late.a
 #     by device:scripts/build-nt01-drivers-27.py alongside Nt01*.{c,cpp} drivers.
 #
-# Deferred until dual-system GPT split & signed root policies are staged:
-#   - ShengUfs, RamBlock, VerifiedRoot: require scripts/policies/macos-27.3-26C5035r/
+#   - ShengUfs, RamBlock, VerifiedRoot: SM8650 UFS 4.0 dual-boot storage
+#     (defaults to root-partition=unixnu, signed headers in scripts/policies/macos-27.3-26C5035r/).
 include = [
   "ArmDTPlatform",
   "ArmCpu",
@@ -42,6 +42,9 @@ include = [
   "GopFramebuffer",
   "AppleKeyStoreState",
   "SoftwareAES",
+  "ShengUfs",
+  "VerifiedRoot",
+  "RamBlock",
 ]
 
 [kernel]
@@ -60,13 +63,17 @@ archives = [
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
+  "device:scripts/build-nt01-source-storage.py",
   "device:scripts/build-nt01-drivers-27.py",
 ]
 
 [kernel.embedded_components]
-# Compiled against 26C5035r fixtures inside device:scripts/build-nt01-drivers-27.py.
+# Compiled against 26C5035r fixtures inside device:scripts/build-nt01-drivers-27.py
+# and SM8650 dual-boot UFS adapter inside device:scripts/build-nt01-source-storage.py.
 AppleKeyStoreState = "device:scripts/build-nt01-drivers-27.py"
 SoftwareAES = "device:scripts/build-nt01-drivers-27.py"
+ShengUfs = "device:scripts/build-nt01-source-storage.py"
+RamBlock = "device:scripts/build-nt01-source-storage.py"
 
 [device_tree]
 source = "device:dts/nt01.dts"
@@ -115,15 +122,19 @@ MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
 BUILDID_STRING = "nt01-research"
 
+[bootimg]
+max_image_bytes = 202375168
+
 [bootimg.image]
-# unixnu bootimg verify() checks v0/v1/v2 headers consistently across older and
-# newer ABL checks; see docs/UEFI-FIRMWARE.md before testing header_version = 4
-# on the NT01 ABL.
+# Live NT01 boot_a & vendor_boot_a both use Android Boot Image Header v4.
 base = 0x0
 kernel_offset = 0x8000
 tags_offset = 0x1e00000
 pagesize = 4096
-header_version = 0
+header_version = 4
+embed_ramdisk_in_kernel = true
+ramdisk_compression = "uefi-chunks"
+ramdisk_max_bytes = 199229440
 
 # Contiguous splash reservation verified read-only from live NT01
 # /proc/device-tree/reserved-memory/splash_region (0xe3940000 + 0x2b00000).
@@ -137,6 +148,7 @@ props = [
 [payload]
 volume = "NT01ESP"
 size_mib = 256
+root_policies = "{tree}/build/nt01-source-storage/root-policies.bin"
 loader = "firmware"
 title = "UniXNU macOS 27"
 dram_size = "0x80000000"
@@ -187,13 +199,17 @@ kernel_args = [
   "cpufreq=4",
   "backlight=1",
   "buttons=1",
-  "touch=1",
+  "touch=4",
   "audio=1",
   "wifi=1",
   "bluetooth=1",
-  "usb=1",
+  "usb=2",
   "gpu-power=1",
   "battery=1",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "root-partition=unixnu",
+  "data-persist=2",
 ]
 # Verified 26C5035r signed-text fixups applied after code-signing validation:
 # 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (BGRA instead of RGhA under vmm-present)

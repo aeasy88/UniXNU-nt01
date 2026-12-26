@@ -13,7 +13,7 @@
 //   Apps SMMU 0x15000000 / 0x100000
 //
 // Verified NT01 deltas vs SM8550:
-//   TLMM      0x0f000000 (not 0x0f100000)
+//   TLMM      0x0f000000 (GPIO tile 0x0f100000)
 //   GMU       0x03d69000 (not 0x03d6a000)
 //   EPSS      4 domains 0x17d91000..0x17d94000 (2+3+2+1 cores)
 //   Panel     native portrait 1800x2880 (144/120/90/60 Hz video mode)
@@ -76,9 +76,9 @@
 &cpu6 { compatible = "arm,cortex-a720"; unixnu,cluster-type = "P"; };
 &cpu7 { compatible = "arm,cortex-x4";   unixnu,cluster-type = "P"; };
 
-// Keep UFS disabled until NT01 dual-system GPT split & signed root policies are installed.
-&ufs { status = "disabled"; };
-&ufsphy { status = "disabled"; };
+// Enable SM8650 UFS 4.0 host & PHY (dual-boot defaults to GPT root-partition=unixnu).
+&ufs { status = "okay"; };
+&ufsphy { status = "okay"; };
 
 // Adreno 750v2 uses Nt01GpuProbe (GMU 0x03d69000); keep SM8550 A740 nodes disabled.
 // &gpu { status = "okay"; };

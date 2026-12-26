@@ -3,7 +3,7 @@
  * Measured read-only on live NT01 hardware:
  *   spi0.0 novatek,NVT-ts-spi (NVTCapacitiveTouchScreen + NVTCapacitivePen)
  *   parent ac0000.qcom,qupv3_1_geni_se / a90000.spi, SPI 357 (0x165), SID 0xa3
- *   TLMM 0x0f000000, novatek,irq-gpio = 162 (0xa2), max clock 9.6 MHz, grid 38x60
+ *   TLMM GPIO tile 0x0f100000, novatek,irq-gpio = 162 (0xa2), max clock 9.6 MHz, grid 38x60
  */
 #ifndef NT01_TOUCH_BOARD_H
 #define NT01_TOUCH_BOARD_H

@@ -16,8 +16,8 @@
 // Core MMIO bases (SM8650 pineapplep deltas vs SM8550 explicitly marked)
 #define NT01_GCC_BASE                0x00100000ULL
 #define NT01_GCC_SIZE                0x00080000ULL
-#define NT01_TLMM_BASE               0x0f000000ULL  // SM8650 delta (SM8550 is 0x0f100000)
-#define NT01_TLMM_SIZE               0x00400000ULL
+#define NT01_TLMM_BASE               0x0f100000ULL  // SM8650 GPIO tile (0x0f000000 + 0x100000; TLMMDxe/sm8650.dtsi)
+#define NT01_TLMM_SIZE               0x00300000ULL
 #define NT01_APPS_SMMU_BASE          0x15000000ULL
 #define NT01_APPS_SMMU_SIZE          0x00100000ULL
 #define NT01_GICD_BASE               0x17100000ULL
@@ -101,14 +101,24 @@
 #define NT01_BACKLIGHT_MAX_LEVEL     4095u          // 12-bit LP8556 (DT bl-max-level = 0xfff)
 #define NT01_BACKLIGHT_SYSFS_MAX     2047u
 
-// Touch & Pen (Novatek SPI0 under QUPv3_1 wrapper 0x00ac0000)
+// Touch & Pen (Novatek NT36532 Cascade SPI0 under QUPv3_1 wrapper 0x00ac0000)
 #define NT01_QUP1_WRAP_BASE          0x00ac0000ULL
+#define NT01_GCC_QUP1_VOTE_OFFSET    0x52008u
+#define NT01_GCC_QUP1_SE4_VOTE_MASK  ((0xFu << 18) | (1u << 26))
 #define NT01_TOUCH_SPI_BASE          0x00a90000ULL
 #define NT01_TOUCH_SPI_SIZE          0x00004000ULL
 #define NT01_TOUCH_SPI_NUM           357u           // 0x165
 #define NT01_TOUCH_SMMU_SID          0xa3u
-#define NT01_TOUCH_IRQ_GPIO          162u           // 0xa2 on TLMM 0x0f000000
+#define NT01_TOUCH_SPI_PIN_MISO      48u
+#define NT01_TOUCH_SPI_PIN_MOSI      49u
+#define NT01_TOUCH_SPI_PIN_CLK       50u
+#define NT01_TOUCH_SPI_PIN_CS        51u
+#define NT01_TOUCH_SPI_FUNC          1u
+#define NT01_TOUCH_IRQ_GPIO          162u           // 0xa2 on TLMM GPIO tile 0x0f100000
 #define NT01_TOUCH_SPI_MAX_HZ        9600000u       // 0x00927c00
+#define NT01_TOUCH_ABS_X_MAX         18000u         // live getevent /dev/input/event7 & event8
+#define NT01_TOUCH_ABS_Y_MAX         28800u
+#define NT01_TOUCH_FW_SIZE           245760u        // /vendor/firmware/novatek_ts_fw.bin
 #define NT01_TOUCH_X_NUM             38u
 #define NT01_TOUCH_Y_NUM             60u
 
@@ -159,9 +169,15 @@
 #define NT01_BT_WAKE_GPIO            27u            // 0x1b
 #define NT01_BT_UART_BAUD            3200000u
 
-// USB DWC3
+// USB DWC3 OTG / Host (verified from live NT01 DT & SPMI 0-07 eusb2-repeater@fd00)
 #define NT01_DWC3_BASE               0x0a600000ULL
 #define NT01_DWC3_SIZE               0x00010000ULL
+#define NT01_DWC3_SPI                133u           // 0x85 -> GIC INTID 165
+#define NT01_DWC3_SMMU_SID           0x40u
+#define NT01_EUSB2_PHY_BASE          0x088e3000ULL
+#define NT01_QMP_USB3_PHY_BASE       0x088e8000ULL
+#define NT01_PM8550B_EUSB2_PPID      0x7fdu
+#define NT01_USB_TYPEC_ORIENT_GPIO   29u
 
 // GPU (Adreno 750v2 / gen7-9-1; GMU base delta vs SM8550)
 #define NT01_GPU_BASE                0x03d00000ULL
