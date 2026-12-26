@@ -82,8 +82,8 @@
   QrEncoderLib|MsGraphicsPkg/Library/QrEncoderLib/QrEncoderLib.inf
 
 [Components]
-  # ACPI Tables (update table set if ACPI boot targets are added later).
-  nt01/AcpiTables.inf
+  # UniXNU boots macOS from DeviceTree; Windows ACPI tables (nt01/AcpiTables.inf)
+  # are intentionally omitted, matching shengPkg.
 
   # UniXNU boot chain embedded in the firmware volume.
   UniXNUPkg/Application/UniXNU/UniXNU.inf

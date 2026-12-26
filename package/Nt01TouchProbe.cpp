@@ -220,7 +220,7 @@ int gpioSpiXfer(const uint8_t *tx, uint8_t *rx, size_t len) {
             gpioSpiHalfPeriod();
             gpioSpiPin(2u, true);
             gpioSpiHalfPeriod();
-            if (rx) inByte = static_cast<uint8_t>((inByte << 1) | (mmioRd32(gSpiPins, 4u) & 1u));
+            if (rx) inByte = static_cast<uint8_t>((static_cast<unsigned>(inByte) << 1u) | (mmioRd32(gSpiPins, 4u) & 1u));
             gpioSpiPin(2u, false);
         }
         if (rx) rx[n] = inByte;
@@ -427,7 +427,12 @@ IOService *createAndStartHidDevice(const char *product, unsigned page, unsigned 
         dev->setProperty("kUSBContainerID", uuid);
         dev->setProperty("displayUUID", uuid);
         dev->setProperty("DisplayIntegrated", kOSBooleanTrue);
-        dev->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+        if (kind == kHidTouch) {
+            dev->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
+        } else {
+            dev->setProperty("DigitizerCollectionDispatch", kOSBooleanFalse);
+            dev->setProperty("DigitizerTipThreshold", 0u, 32);
+        }
     }
     if (!dev->attach(gHidResource)) {
         dev->release();
@@ -562,6 +567,11 @@ void touchWorker(void *, wait_result_t) {
                    4u * kTlmmGpioStride, gSpiPins) ||
         !mapRegion(NT01_TB_TLMM_BASE + NT01_TB_GPIO_IRQ * kTlmmGpioStride,
                    kTlmmGpioStride, gIrqPin)) {
+        unmapRegion(gIrqPin);
+        unmapRegion(gSpiPins);
+        unmapRegion(gGccVote);
+        unmapRegion(gWrap);
+        unmapRegion(gSe);
         native_touch_error = -12;
         IOLog("NT01 Touch: MMIO map failed\n");
         thread_terminate(current_thread());
@@ -578,6 +588,11 @@ void touchWorker(void *, wait_result_t) {
           nt01_touch_regs[2], nt01_touch_regs[3], NT01_TB_SPI_MAX_HZ,
           nt01_novatek_fw_size);
     if (req == 1u) {
+        unmapRegion(gIrqPin);
+        unmapRegion(gSpiPins);
+        unmapRegion(gGccVote);
+        unmapRegion(gWrap);
+        unmapRegion(gSe);
         thread_terminate(current_thread());
         return;
     }

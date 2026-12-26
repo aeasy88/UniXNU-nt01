@@ -332,7 +332,7 @@ const OSMetaClass *xhciGetMetaClass(const void *) {
     return reinterpret_cast<const OSMetaClass *>(gXhciMeta);
 }
 
-unsigned long xhciDesiredPower(const void *) { return 3ul; }
+uint32_t xhciDesiredPower(const void *) { return 3u; }
 
 uint64_t xhciRead64(void *, uint64_t base, uint32_t off) {
     auto *at = reinterpret_cast<volatile uint32_t *>(base + off);
@@ -652,6 +652,7 @@ public:
         setProperty("Nt01Dwc3Gsnpsid", static_cast<uint64_t>(gsnpsid), 32);
         setProperty("Nt01Dwc3Gsts", static_cast<uint64_t>(gsts), 32);
         setProperty("Nt01UsbIrqCount", static_cast<uint64_t>(__atomic_load_n(&gOtgIrqCount, __ATOMIC_RELAXED)), 32);
+        setProperty("Nt01UsbSecondaryKicks", static_cast<uint64_t>(__atomic_load_n(&gSecondaryKicks, __ATOMIC_RELAXED)), 32);
     }
 };
 OSDefineMetaClassAndStructors(Nt01UsbOtgStatus, IOService)

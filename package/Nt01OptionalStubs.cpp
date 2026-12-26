@@ -49,15 +49,8 @@ void native_gpu_trace_record(uint32_t event, uint32_t pid,
     (void)count;
 }
 
-volatile uint32_t native_ufs_dpu_state = 0u;
-
-uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *pages,
-                                                  unsigned count) {
-    (void)slot;
-    (void)pages;
-    (void)count;
-    return 0u;
-}
+// Note: native_ufs_dpu_state and native_ufs_dpu_map are strongly defined by
+// ShengUfs/NativeUfs.cpp inside libNt01SourceStorage.a.
 
 bool native_dpu_ubwc_ready(void) {
     return false;
