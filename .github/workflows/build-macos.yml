@@ -277,7 +277,7 @@ jobs:
           cd UniXNU
           ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-nt01
           if [ "${{ inputs.mode }}" = "firmware" ] && [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
-            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb
+            ./unixnu bootimg -D ../device --os macos-27 --uefi ../uefi-nt01 --dtb ../uefi-nt01/Resources/DTBs/nt01.dtb --ramdisk none
             ls -lh out/nt01/macos-27.3-26C5035r/*/boot/boot.img out/nt01/macos-27.3-26C5035r/*/boot/boot.json
             cat out/nt01/macos-27.3-26C5035r/*/boot/boot.json
           fi

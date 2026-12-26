@@ -1,14 +1,14 @@
-#
-#  NT01 UEFI memory map -- verified against live NT01 vendor_boot_a.img.
-#
-#  Source: vendor_boot_a.img (sha256 c99caf39f46ea7e30ff43802c91cb35dd6e68f986aa47d5805aee00b1d06c850)
-#    DTB [4] "Qualcomm Technologies, Inc. PineappleP v2 SoC" (qcom,pineapplep, 581316 bytes)
-#    36/36 fixed /reserved-memory reservations match verbatim; splash_region
-#    (0xE3940000 + 0x2B00000) is declared in board.toml [[bootimg.dtb_node]].
-#
-#  Recheck after firmware updates with:
-#    python3 scripts/check-memory-map.py --dtb <nt01.dtb> -v
-#
+//
+//  NT01 UEFI memory map -- verified against live NT01 vendor_boot_a.img.
+//
+//  Source: vendor_boot_a.img (sha256 c99caf39f46ea7e30ff43802c91cb35dd6e68f986aa47d5805aee00b1d06c850)
+//    DTB [4] "Qualcomm Technologies, Inc. PineappleP v2 SoC" (qcom,pineapplep, 581316 bytes)
+//    36/36 fixed /reserved-memory reservations match verbatim; splash_region
+//    (0xE3940000 + 0x2B00000) is declared in board.toml [[bootimg.dtb_node]].
+//
+//  Recheck after firmware updates with:
+//    python3 scripts/check-memory-map.py --dtb <nt01.dtb> -v
+//
 
 #include <Library/MemoryMapLib.h>
 

@@ -431,7 +431,7 @@ IOService *createAndStartHidDevice(const char *product, unsigned page, unsigned 
             dev->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
         } else {
             dev->setProperty("DigitizerCollectionDispatch", kOSBooleanFalse);
-            dev->setProperty("DigitizerTipThreshold", 0u, 32);
+            dev->setProperty("DigitizerTipThreshold", static_cast<unsigned long long>(0u), 32);
         }
     }
     if (!dev->attach(gHidResource)) {
