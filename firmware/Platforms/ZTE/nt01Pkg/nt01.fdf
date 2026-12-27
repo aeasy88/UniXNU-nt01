@@ -66,10 +66,11 @@ READ_LOCK_STATUS   = TRUE
   # ACPI (no Windows ACPI table module required for DeviceTree macOS boot)
   INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
   INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
-!endif
 
-  # IORT DT
+  # IORT DT (only patches vendor UEFI UFS IORT cache coherency; upstream IortDtDxe.c
+  # leaves XblDtRegion uninitialized when DT BLOB/XBL DT is absent, faulting at 0xD7CC0000)
   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+!endif
 
   !include QcomPkg/Extra.fdf.inc
 
