@@ -37,6 +37,7 @@ extern "C" void nt01_boot_watchdog_start(void);
 extern "C" void nt01_thermal_probe(void);
 extern "C" void nt01_software_aes_probe(void);
 extern "C" void nt01_keystore_probe(void);
+extern "C" void nt01_ethernet_probe(void);
 extern "C" void nt01_cpufreq_probe(void);
 extern "C" void nt01_gpu_power_probe(void);
 extern "C" void nt01_touch_probe(void);
@@ -408,6 +409,7 @@ void native_legacy_display_late_probe(void) {
     // First: satisfy AppleImage4's IOAESAccelerator wait before other matching proceeds.
     nt01_software_aes_probe();
     nt01_keystore_probe();
+    nt01_ethernet_probe();
     nt01_thermal_probe();
     nt01_cpufreq_probe();
     nt01_gpu_power_probe();

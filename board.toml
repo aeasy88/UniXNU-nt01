@@ -171,7 +171,6 @@ timeout = 3
 # window at the tail of unixnu) plus diagnostic vc-text=1 and exec-log=1 so launchd
 # progress prints live on the panel; remove data-reset=1 once SHNGDATA is initialized.
 kernel_args = [
-  "-v",
   "serial=3",
   "debug=0x14e",
   "vc-text=1",
@@ -205,6 +204,7 @@ kernel_args = [
   "aks-data-identity=2",
   "apfs-boot-shim=1",
   "timebase-hz=24000000",
+  "ethernet=1",
   "gpu-power=1",
   "battery=1",
   "native-source-storage=1",

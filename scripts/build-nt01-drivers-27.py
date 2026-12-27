@@ -470,11 +470,87 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
          '--globalize-symbol=__GLOBAL__sub_I_NativeAES.cpp',
          aes_dir / 'NativeAES.o', aes_late])
 
+    # NT01 Ethernet controller en0 (Nt01Ethernet.cpp) PAC-verified against net-ether-26C5035r.json.
+    eth_dir = OUT / 'ethernet'
+    eth_dir.mkdir(exist_ok=True)
+    eth_abi_path = FIXTURES / f'net-ether-{build}.json'
+    eth_abi = json.loads(eth_abi_path.read_text(encoding='utf-8'))
+    require(eth_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'Ethernet fixture kernelcache mismatch')
+    macsdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+    ionet = ROOT / '.cache/IONetworkingFamily-188'
+    if not (ionet / 'IONetworkController.h').is_file():
+        subprocess.run(['git', 'clone', '-q', '--depth', '1', '--branch', 'IONetworkingFamily-188',
+                        'https://github.com/apple-oss-distributions/IONetworkingFamily.git', str(ionet)], check=True)
+    ionet_include = eth_dir / 'include/IOKit'
+    ionet_include.mkdir(parents=True, exist_ok=True)
+    if not (ionet_include / 'network').exists():
+        (ionet_include / 'network').symlink_to(ionet)
+    compile_unit(cpp_rec, PACKAGE / 'Nt01Ethernet.cpp', eth_dir / 'Nt01Ethernet.o',
+                 cpp_extra + ('-I', str(eth_dir / 'include'),
+                              '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+                              f'-DNT01_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}'))
+    eth_raw = (eth_dir / 'Nt01Ethernet.o').read_bytes()
+    eth_found = object_symbols(eth_raw)
+    eth_pure = int(eth_abi['pure_target'], 16)
+    eth_base_slots = int(eth_abi['base_slots'])
+    eth_slots = [(int(t, 16), int(d, 16)) for t, d in eth_abi['slots']]
+    eth_bindings = {n: int(v, 16) + slide for n, v in eth_abi['bindings'].items()}
+    eth_family = tuple(f'{len(c)}{c}' for c in (
+        'IONetworkController', 'IOEthernetController', 'IONetworkMedium',
+        'IONetworkInterface', 'IOEthernetInterface', 'IOOutputQueue'))
+    eth_own = ('__ZN12Nt01Ethernet', '__ZNK12Nt01Ethernet')
+    eth_used = {n for n, _, k in eth_found if k == 1 and any(c in n for c in eth_family)}
+    eth_entries = object_vtable(eth_raw, eth_found, '__ZTV12Nt01Ethernet', len(eth_slots) + 1)
+    require(all(eth_entries[:len(eth_slots)]) and not eth_entries[len(eth_slots)],
+            '__ZTV12Nt01Ethernet: exact IOEthernetController slot count required')
+    eth_override_slot = {}
+    for i, (name, word) in enumerate(eth_entries[:len(eth_slots)]):
+        require((word >> 63) and (word >> 48 & 1) and (word >> 49 & 3 == 0) and
+                ((word >> 32) & 0xffff == eth_slots[i][1]),
+                f'__ZTV12Nt01Ethernet slot {i} ({name}) bad PAC diversity {eth_slots[i][1]:#x}')
+        if name.startswith(eth_own):
+            tail = name[len(eth_own[0]) if name.startswith(eth_own[0]) else len(eth_own[1]):]
+            eth_override_slot[tail] = i
+        elif any(c in name for c in eth_family):
+            require(eth_slots[i][0] != eth_pure, f'__ZTV12Nt01Ethernet slot {i} abstract')
+            require(eth_bindings.setdefault(name, eth_slots[i][0] + slide) == eth_slots[i][0] + slide,
+                    f'Ethernet conflict {name}')
+        else:
+            require(i < eth_base_slots, f'__ZTV12Nt01Ethernet slot {i} unexpected')
+    for name in sorted(eth_used - set(eth_bindings)):
+        tail = next((name[len(q):] for q in ('__ZN20IOEthernetController', '__ZNK20IOEthernetController')
+                     if name.startswith(q)), None)
+        if tail in eth_override_slot:
+            eth_bindings[name] = eth_slots[eth_override_slot[tail]][0] + slide
+    eth_used |= {e[0] for e in eth_entries[:len(eth_slots)]
+                 if not e[0].startswith(eth_own) and any(c in e[0] for c in eth_family)}
+    require(not (eth_used - set(eth_bindings)),
+            f'Unbound Ethernet symbols: {sorted(eth_used - set(eth_bindings))}')
+    eth_text, eth_addrs = '.text\n.p2align 2\n', ''
+    for name in sorted(eth_used):
+        va = eth_bindings[name]
+        if name.endswith('10gMetaClassE') or name.startswith('__ZTV'):
+            eth_addrs += f'.globl {name}\n.set {name}, {va:#x}\n'
+        else:
+            eth_addrs += f'.globl {name}.original\n.set {name}.original, {va:#x}\n'
+            eth_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+    (eth_dir / 'eth-bindings.S').write_text(eth_text, encoding='utf-8')
+    (eth_dir / 'eth-addresses.S').write_text(eth_addrs, encoding='utf-8')
+    for stem in ('eth-bindings', 'eth-addresses'):
+        run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c',
+             eth_dir / (stem + '.S'), '-o', eth_dir / (stem + '.o')])
+    eth_late = eth_dir / 'Nt01Ethernet.late.o'
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_Nt01Ethernet.cpp',
+         eth_dir / 'Nt01Ethernet.o', eth_late])
+    print(f'NT01 Ethernet: {len(eth_used)} original bindings, __ZTV12Nt01Ethernet matches {len(eth_slots)} diversities')
+
     # NT01 display probe & board drivers.
     board_dir = OUT / 'nt01'
     board_dir.mkdir(exist_ok=True)
     archive_objs = [late, OUT / 'Nt01DisplaySupport27.o', gop_late, ks_late,
-                    aes_late, aes_dir / 'aes-bindings.o', aes_dir / 'aes-addresses.o']
+                    aes_late, aes_dir / 'aes-bindings.o', aes_dir / 'aes-addresses.o',
+                    eth_late, eth_dir / 'eth-bindings.o', eth_dir / 'eth-addresses.o']
 
     display_probe = PACKAGE / 'Nt01DisplayProbe.cpp'
     compile_unit(cpp_rec, display_probe, board_dir / 'Nt01DisplayProbe.o', cpp_extra)
@@ -556,6 +632,8 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         ROOT / 'drivers/SoftwareAES/NativeAES.cpp',
         abi_path,
         aes_abi_path,
+        eth_abi_path,
+        PACKAGE / 'Nt01Ethernet.cpp',
         display_probe,
         PACKAGE / 'Nt01Hardware.h',
         PACKAGE / 'Nt01BootResetCore.h',

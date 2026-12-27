@@ -102,6 +102,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('offline-mobile-graphics-load=1', board['payload']['kernel_args'])
         self.assertIn('offline-legacy-register=1', board['payload']['kernel_args'])
         self.assertNotIn('offline-mobile-graphics-client=1', board['payload']['kernel_args'])
+        self.assertIn('ethernet=1', board['payload']['kernel_args'])
+        self.assertNotIn('-v', board['payload']['kernel_args'])
         self.assertIn('native-source-storage=1', board['payload']['kernel_args'])
         self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
         self.assertIn('root-partition=unixnu', board['payload']['kernel_args'])
