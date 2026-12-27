@@ -167,10 +167,15 @@ timeout = 3
 # wifi=1, bluetooth=1, buttons=1) are staged off during first desktop bring-up after
 # Test 9 hit ZTE Crashdump 19D2:0112 on unclocked QUP/SMMU MMIO; re-enable one by one
 # once macOS 27.3 desktop renders.
+# Test 11 adds temporary one-time data-reset=1 (initializes the 108 GiB SHNGDATA
+# window at the tail of unixnu) plus diagnostic vc-text=1 and exec-log=1 so launchd
+# progress prints live on the panel; remove data-reset=1 once SHNGDATA is initialized.
 kernel_args = [
   "-v",
   "serial=3",
   "debug=0x14e",
+  "vc-text=1",
+  "exec-log=1",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
@@ -206,6 +211,7 @@ kernel_args = [
   "native-ufs-root=1",
   "root-partition=unixnu",
   "data-persist=2",
+  "data-reset=1",
 ]
 # Verified 26C5035r signed-text fixups applied after code-signing validation:
 # 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (BGRA instead of RGhA under vmm-present)
@@ -218,6 +224,12 @@ text_fixups = [
   "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
   "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
 ]
+
+[payload.install]
+title = "Initialize macOS Data and boot"
+confirm = "Erase macOS Data and initialize it from this installation seed?"
+confirm_titles = ["Initialize Data and boot"]
+confirm_args = ["data-reset=1 aks-data-identity=2"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"

@@ -106,6 +106,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
         self.assertIn('root-partition=unixnu', board['payload']['kernel_args'])
         self.assertIn('data-persist=2', board['payload']['kernel_args'])
+        install_args = ' '.join(board['payload']['install']['confirm_args'])
+        self.assertIn('data-reset=1', install_args)
         self.assertEqual(board['bootimg']['image']['header_version'], 4)
         self.assertTrue(board['bootimg']['image']['embed_ramdisk_in_kernel'])
         for comp in ('ShengUfs', 'VerifiedRoot', 'RamBlock'):
