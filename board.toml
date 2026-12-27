@@ -163,6 +163,10 @@ timeout = 3
 # interrupt-masked-debug-mode=0, validation_disables=0x11040, timebase-user=1,
 # cs-lazy=1, boot-payload-release=1, acm_fastsim=1, disable-watchdogd=1,
 # kernel_stack_pages=2, vmm-hide=...) live in package/Nt01BootPolicy.c.
+# Direct-MMIO probes (touch=4, backlight=1, cpufreq=4, thermal=1, usb=2, audio=1,
+# wifi=1, bluetooth=1, buttons=1) are staged off during first desktop bring-up after
+# Test 9 hit ZTE Crashdump 19D2:0112 on unclocked QUP/SMMU MMIO; re-enable one by one
+# once macOS 27.3 desktop renders.
 kernel_args = [
   "-v",
   "serial=3",
@@ -196,23 +200,12 @@ kernel_args = [
   "aks-data-identity=2",
   "apfs-boot-shim=1",
   "timebase-hz=24000000",
-  "thermal=1",
-  "thermal-ms=100",
-  "cpufreq=4",
-  "backlight=1",
-  "buttons=1",
-  "touch=4",
-  "audio=1",
-  "wifi=1",
-  "bluetooth=1",
-  "usb=2",
   "gpu-power=1",
   "battery=1",
   "native-source-storage=1",
   "native-ufs-root=1",
   "root-partition=unixnu",
   "data-persist=2",
-  "autoreset=180",
 ]
 # Verified 26C5035r signed-text fixups applied after code-signing validation:
 # 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (BGRA instead of RGhA under vmm-present)
