@@ -80,9 +80,10 @@ source = "device:dts/nt01.dts"
 include_dirs = ["soc:dts"]
 
 [userdata]
-# Verified read-only from live NT01 /dev/block/sda (sda12 userdata, 222.1 GiB).
-first_lba = 3302440
-last_lba = 61521914
+# Dual-boot unixnu partition carved from tail of sda12 (3302440..61521914, 222.09 GiB):
+# 128.00 GiB 1 MiB-aligned unixnu slice, leaving 94.09 GiB for Android 15 userdata.
+first_lba = 27967232
+last_lba = 61521663
 lba_bytes = 4096
 
 [firmware]
@@ -234,8 +235,8 @@ build = "26C5035r"
 gpu_addon = false
 data_seed_tool = "scripts/make-macos-data-seed.py"
 skip_setup = true
-# NT01 userdata is 222.1 GiB; 180 GiB leaves ample room for OS/SystemOS/App + reserve.
-data_gib = 180
+# Inside 128.00 GiB unixnu: ~16.41 GiB SHNGROOT v2 + 1.00 GiB log reserve + 108.00 GiB Data = 125.41 GiB (~2.59 GiB margin).
+data_gib = 108
 boot_shims = true
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 
