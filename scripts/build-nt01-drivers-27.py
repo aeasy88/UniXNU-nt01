@@ -592,7 +592,19 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
 
     for name in NT01_CPP_SOURCES:
         dst = board_dir / (Path(name).stem + '.o')
-        compile_unit(cpp_rec, PACKAGE / name, dst, cpp_extra)
+        extra = cpp_extra
+        if name == 'Nt01GpuProbe.cpp':
+            extra = cpp_extra + (
+                '-I', str(ROOT / 'build/nt01-adreno750-inc'),
+                '-I', str(ROOT / 'build/nt01-gmu'),
+                '-I', str(ROOT / 'kits/Sm8550Platform'),
+                '-I', str(ROOT / 'kits/AdrenoFirmware'),
+                '-I', str(ROOT / 'kits/AdrenoPM4'),
+                '-I', str(ROOT / 'kits/ArmSmmu4K'),
+                '-I', str(ROOT / 'drivers/Adreno740'),
+                '-I', str(ROOT / 'build/adreno740/include'),
+            )
+        compile_unit(cpp_rec, PACKAGE / name, dst, extra)
         archive_objs.append(dst)
 
     for name in NT01_LATE_CPP_SOURCES:
@@ -636,6 +648,8 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         PACKAGE / 'Nt01Ethernet.cpp',
         display_probe,
         PACKAGE / 'Nt01Hardware.h',
+        PACKAGE / 'Nt01GpuPowerBoard.h',
+        PACKAGE / 'Nt01GmuVotes.c',
         PACKAGE / 'Nt01BootResetCore.h',
         PACKAGE / 'Nt01Rpmh.h',
         PACKAGE / 'Nt01Thermal.h',

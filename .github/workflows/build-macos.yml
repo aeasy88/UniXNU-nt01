@@ -177,10 +177,11 @@ jobs:
 
       - name: Install host tools
         run: |
-          brew install llvm lld mtools dtc cmake ninja pkgconf bison zstd openssl@3 unifdef blacktop/tap/ipsw
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison zstd openssl@3 unifdef blacktop/tap/ipsw rustup glslang
           LLVM_PREFIX=$(brew --prefix llvm)
           LLD_PREFIX=$(brew --prefix lld)
           BISON_PREFIX=$(brew --prefix bison)
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
@@ -240,6 +241,12 @@ jobs:
               echo "NT01_TOUCH_FW_PATH=$RUNNER_TEMP/novatek_ts_fw.bin" >> "$GITHUB_ENV"
               ls -lh "$RUNNER_TEMP/novatek_ts_fw.bin"
             fi
+            mkdir -p "$RUNNER_TEMP/nt01-gpu-fw"
+            gh release download nt01-private-inputs-v1 -R "${{ github.repository }}" \
+              -p gen70900_sqe.fw -p gen70900_aqe.fw -p gmu_gen70900.bin -p gen70900_zap.mbn \
+              -D "$RUNNER_TEMP/nt01-gpu-fw" --clobber
+            echo "NT01_GPU_FW_DIR=$RUNNER_TEMP/nt01-gpu-fw" >> "$GITHUB_ENV"
+            ls -lh "$RUNNER_TEMP/nt01-gpu-fw"
           fi
 
       - name: Select defconfig and fetch pinned sources
@@ -258,6 +265,41 @@ jobs:
           ./unixnu fetch -D ../device --os macos-27
           echo "defconfig=$DEFCONFIG" >> "$GITHUB_OUTPUT"
           echo "work=UniXNU/out/nt01/macos-27.3-26C5035r/$CFG_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Restore NativeMetal / Mesa build cache
+        if: inputs.mode == 'full'
+        id: metal-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-
+          path: |
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
+
+      - name: Install Rust toolchain for NativeMetal
+        if: inputs.mode == 'full'
+        run: |
+          RUST_CHANNEL="stable"
+          NM_TC=""
+          for cand in \
+            "${{ steps.cfg.outputs.work }}/tree/drivers/NativeMetal/rust-toolchain.toml" \
+            "UniXNU/drivers/NativeMetal/rust-toolchain.toml"; do
+            if [ -f "$cand" ]; then NM_TC="$cand"; break; fi
+          done
+          if [ -n "$NM_TC" ]; then
+            PARSED=$(python3 - "$NM_TC" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path(sys.argv[1]).read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          echo "Installing Rust channel: $RUST_CHANNEL"
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
 
       - name: Build XNU macOS 27.3 kernel + prelink
         if: inputs.mode == 'kernel' || inputs.mode == 'kernel-and-package'
@@ -349,8 +391,17 @@ jobs:
             ${{ steps.cfg.outputs.work }}/boot/boot.json
             uefi-nt01/Build/nt01Pkg/*/FV/SILICIUM_UEFI.fd
 
+      - name: Save NativeMetal / Mesa build cache
+        if: inputs.mode == 'full' && steps.metal-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
+
       - name: Cleanup proprietary inputs
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/uefi.img" "$RUNNER_TEMP/vendor_boot.img" "$RUNNER_TEMP/uefi_a.img" "$RUNNER_TEMP/vendor_boot_a.img" "$RUNNER_TEMP/novatek_ts_fw.bin"
-          rm -rf UniXNU/out/ipsw UniXNU/out/feeds uefi-nt01/Binaries/nt01
+          rm -rf "$RUNNER_TEMP/nt01-gpu-fw" UniXNU/out/ipsw UniXNU/out/feeds uefi-nt01/Binaries/nt01

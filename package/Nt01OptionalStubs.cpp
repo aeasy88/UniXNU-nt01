@@ -27,16 +27,11 @@ bool sheng_sched_has_active_gpu_render(void) {
     return false;
 }
 
-// NativeLegacyDisplay optional GPU/DPU/UBWC/trace/standby hooks
-bool native_adreno_surface_fence(uint64_t first_pa, uint64_t mid_pa,
-                                                       uint64_t last_pa, void *info) {
-    (void)first_pa;
-    (void)mid_pa;
-    (void)last_pa;
-    (void)info;
-    return false;
-}
+// Optional scheduler hook called by Adreno740 NativeAdrenoPublish.cpp.
+void sheng_sched_note_gpu_client_thread(void) {}
 
+// NativeLegacyDisplay optional GPU/DPU/UBWC/trace/standby hooks
+// (native_adreno_surface_fence is strongly defined by Adreno740 NativeAdrenoPublish.cpp.)
 int native_gpu_trace_enabled(void) {
     return 0;
 }
@@ -124,56 +119,22 @@ void sheng_gpu_note_display_wait(void) {}
 // ArmCpu platform sleep hook (normally defined in osfmk/arm64/cpu.c board patch)
 void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = nullptr;
 
-// NativeLegacyDisplay Adreno fence/watch/wake hooks (overridden by Stage-3 GPU backend)
+// NativeLegacyDisplay Adreno watch/wake hooks not defined by Adreno740 NativeAdrenoPublish.cpp.
+// (native_adreno_both_rings_fences, native_adreno_fences, native_adreno_fences_detail,
+// native_adreno_ring_done_lockfree, and native_adreno_scanout_released live in NativeAdrenoPublish.cpp.)
 void native_adreno_arm_display_watch(uint32_t r0Target, uint32_t r1Target,
-                                                           uint32_t globalTarget,
-                                                           bool useSurface) {
+                                     uint32_t globalTarget, bool useSurface) {
     (void)r0Target;
     (void)r1Target;
     (void)globalTarget;
     (void)useSurface;
 }
 
-bool native_adreno_both_rings_fences(uint32_t *r0_sub, uint32_t *r0_hw,
-                                                           uint32_t *r1_sub, uint32_t *r1_hw) {
-    if (r0_sub) *r0_sub = 0u;
-    if (r0_hw) *r0_hw = 0u;
-    if (r1_sub) *r1_sub = 0u;
-    if (r1_hw) *r1_hw = 0u;
-    return false;
-}
-
 void native_adreno_disarm_display_watch(void) {}
-
-bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) {
-    if (submitted) *submitted = 0u;
-    if (retired) *retired = 0u;
-    return false;
-}
-
-bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired,
-                                                       uint32_t *detail) {
-    if (submitted) *submitted = 0u;
-    if (retired) *retired = 0u;
-    (void)detail;
-    return false;
-}
 
 void native_adreno_register_display_wake(void (*cb)(void *ctx), void *ctx) {
     (void)cb;
     (void)ctx;
 }
-
-bool native_adreno_ring_done_lockfree(uint32_t ring_done[2],
-                                                            uint32_t *recovery_epoch) {
-    if (ring_done) {
-        ring_done[0] = 0u;
-        ring_done[1] = 0u;
-    }
-    if (recovery_epoch) *recovery_epoch = 0u;
-    return false;
-}
-
-void native_adreno_scanout_released(void) {}
 
 }  // extern "C"

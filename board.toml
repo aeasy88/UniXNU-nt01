@@ -45,6 +45,8 @@ include = [
   "ShengUfs",
   "VerifiedRoot",
   "RamBlock",
+  "Adreno740",
+  "NativeMetal",
 ]
 
 [kernel]
@@ -64,6 +66,9 @@ archives = [
   "component:ArmCpu",
   "build-libpthread-kernel.py",
   "device:scripts/build-nt01-source-storage.py",
+  "component:Adreno740",
+  "device:scripts/build-nt01-adreno750.py",
+  "build-adreno740-accelerator.py",
   "device:scripts/build-nt01-drivers-27.py",
 ]
 
@@ -205,7 +210,12 @@ kernel_args = [
   "apfs-boot-shim=1",
   "timebase-hz=24000000",
   "ethernet=1",
-  "gpu-power=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "gpu-addon=1",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "gpu-preempt=0",
   "battery=1",
   "native-source-storage=1",
   "native-ufs-root=1",
@@ -235,8 +245,8 @@ confirm_args = ["data-reset=1 aks-data-identity=2"]
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
-# Stage 1 uses UEFI GOP console/display without an Adreno 750 Metal plugin.
-gpu_addon = false
+# Adreno 750v2 NativeMetal 3 plugin staged to /Library/GPUBundles via gpu-addon=1.
+gpu_addon = true
 data_seed_tool = "scripts/make-macos-data-seed.py"
 skip_setup = true
 # Inside 128.00 GiB unixnu: ~16.41 GiB SHNGROOT v2 + 1.00 GiB log reserve + 108.00 GiB Data = 125.41 GiB (~2.59 GiB margin).

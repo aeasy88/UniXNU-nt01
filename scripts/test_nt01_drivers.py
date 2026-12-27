@@ -103,6 +103,13 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('offline-legacy-register=1', board['payload']['kernel_args'])
         self.assertNotIn('offline-mobile-graphics-client=1', board['payload']['kernel_args'])
         self.assertIn('ethernet=1', board['payload']['kernel_args'])
+        self.assertIn('gpu-power=9', board['payload']['kernel_args'])
+        self.assertIn('gpu-metal=1', board['payload']['kernel_args'])
+        self.assertIn('gpu-addon=1', board['payload']['kernel_args'])
+        self.assertIn('fb-gpu=1', board['payload']['kernel_args'])
+        self.assertIn('fb-bgra=1', board['payload']['kernel_args'])
+        self.assertIn('gpu-preempt=0', board['payload']['kernel_args'])
+        self.assertTrue(board['payload']['runtime']['gpu_addon'])
         self.assertNotIn('-v', board['payload']['kernel_args'])
         self.assertIn('native-source-storage=1', board['payload']['kernel_args'])
         self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
@@ -112,8 +119,32 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('data-reset=1', install_args)
         self.assertEqual(board['bootimg']['image']['header_version'], 4)
         self.assertTrue(board['bootimg']['image']['embed_ramdisk_in_kernel'])
-        for comp in ('ShengUfs', 'VerifiedRoot', 'RamBlock'):
+        for comp in ('ShengUfs', 'VerifiedRoot', 'RamBlock', 'Adreno740', 'NativeMetal'):
             self.assertIn(comp, board['components']['include'])
+        boot_pol = (PKG / 'Nt01BootPolicy.c').read_text(encoding='utf-8')
+        self.assertIn('gpu-owned-coherent=1', boot_pol)
+
+    def test_adreno750_constants_and_optional_stubs(self) -> None:
+        gpb = (PKG / 'Nt01GpuPowerBoard.h').read_text(encoding='utf-8')
+        self.assertIn('#define GPB_GPUCC_SIZE 0x9800ULL', gpb)
+        self.assertIn('#define GPB_CC_CX_GDS_HW_CTRL 0x9168', gpb)
+        self.assertIn('#define GPB_SM8650_PLL1_L 0x1bu', gpb)
+        self.assertIn('#define GPB_SM8650_PLL1_ALPHA 0x1555u', gpb)
+        stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
+        self.assertIn('void sheng_sched_note_gpu_client_thread(void) {}', stubs)
+        for dup in (
+            'bool native_adreno_surface_fence(',
+            'bool native_adreno_both_rings_fences(',
+            'bool native_adreno_fences(',
+            'bool native_adreno_fences_detail(',
+            'bool native_adreno_ring_done_lockfree(',
+            'void native_adreno_scanout_released(',
+        ):
+            self.assertNotIn(dup, stubs, f'Duplicate symbol with NativeAdrenoPublish.cpp: {dup}')
+        builder = (SCRIPTS / 'build-nt01-adreno750.py').read_text(encoding='utf-8')
+        self.assertIn('9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72', builder)
+        self.assertIn('f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842', builder)
+        self.assertIn('7f97ba5a3dcec447a301f79596c115c14f11e53b0d946e83d6cca4c2d9a3d633', builder)
 
     def test_lp8556_encoding_and_nits_curve(self) -> None:
         # Mirror Nt01Lp8556.h inline math and verify header defines expected regs.
