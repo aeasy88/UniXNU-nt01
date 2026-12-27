@@ -53,16 +53,20 @@ READ_LOCK_STATUS   = TRUE
   # Firmware log exporter.
   INF UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
 
-  # RAM Manager
+!if $(NT01_VENDOR_HW) == 1
+  # RAM Manager (requires vendor RAM Partition Protocol)
   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
+!endif
 
   # SmBios
   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
   INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf
 
+!if $(NT01_VENDOR_HW) == 1
   # ACPI (no Windows ACPI table module required for DeviceTree macOS boot)
   INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
   INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
+!endif
 
   # IORT DT
   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
