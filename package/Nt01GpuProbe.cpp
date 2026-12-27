@@ -559,9 +559,13 @@ void gpuIrq(void *) {
     if (status) {
         gpuWr(A740_RBBM_INT_CLEAR_CMD, status);
         gIrqEmpty = 0u;
-    } else if (++gIrqEmpty > 100000u) {
-        gpuWr(A740_RBBM_INT_0_MASK, 0u);
-        (void)armcpu_spi_mask(kGpuIrqIntid, true);
+    } else {
+        const uint32_t empty = gIrqEmpty + 1u;
+        gIrqEmpty = empty;
+        if (empty > 100000u) {
+            gpuWr(A740_RBBM_INT_0_MASK, 0u);
+            (void)armcpu_spi_mask(kGpuIrqIntid, true);
+        }
     }
     gIrqCount = gIrqCount + 1u;
     native_adreno_gpu_interrupt(status);

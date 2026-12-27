@@ -5,6 +5,7 @@
 // matching stub here when linking each real Stage-3 driver (Adreno/DPU/UFS/DiagExport).
 #include <IOKit/IOMemoryDescriptor.h>
 #include <mach/boolean.h>
+#include <mach/vm_types.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -30,20 +31,9 @@ bool sheng_sched_has_active_gpu_render(void) {
 // Optional scheduler hook called by Adreno740 NativeAdrenoPublish.cpp.
 void sheng_sched_note_gpu_client_thread(void) {}
 
-// NativeLegacyDisplay optional GPU/DPU/UBWC/trace/standby hooks
-// (native_adreno_surface_fence is strongly defined by Adreno740 NativeAdrenoPublish.cpp.)
-int native_gpu_trace_enabled(void) {
-    return 0;
-}
-
-void native_gpu_trace_record(uint32_t event, uint32_t pid,
-                                                   const uint64_t *values, uint32_t count) {
-    (void)event;
-    (void)pid;
-    (void)values;
-    (void)count;
-}
-
+// NativeLegacyDisplay optional DPU/UBWC/standby hooks
+// (native_adreno_surface_fence, native_gpu_trace_enabled, and native_gpu_trace_record
+// are strongly defined by Adreno740 NativeAdrenoPublish.cpp / NativeGpuTrace.inc.)
 // Note: native_ufs_dpu_state and native_ufs_dpu_map are strongly defined by
 // ShengUfs/NativeUfs.cpp inside libNt01SourceStorage.a.
 
@@ -119,22 +109,81 @@ void sheng_gpu_note_display_wait(void) {}
 // ArmCpu platform sleep hook (normally defined in osfmk/arm64/cpu.c board patch)
 void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = nullptr;
 
-// NativeLegacyDisplay Adreno watch/wake hooks not defined by Adreno740 NativeAdrenoPublish.cpp.
-// (native_adreno_both_rings_fences, native_adreno_fences, native_adreno_fences_detail,
-// native_adreno_ring_done_lockfree, and native_adreno_scanout_released live in NativeAdrenoPublish.cpp.)
-void native_adreno_arm_display_watch(uint32_t r0Target, uint32_t r1Target,
-                                     uint32_t globalTarget, bool useSurface) {
-    (void)r0Target;
-    (void)r1Target;
-    (void)globalTarget;
-    (void)useSurface;
+// Strong stubs for Adreno740 weak_import / bare-weak hooks (keeps arm64e imports_count == 0;
+// note native_adreno_scanout_busy is already strongly defined by NativeLegacyDisplay.cpp,
+// and native_adreno_arm/disarm_display_watch / native_adreno_register_display_wake /
+// native_adreno_both_rings_fences / native_adreno_fences / native_adreno_fences_detail /
+// native_adreno_ring_done_lockfree / native_adreno_scanout_released live in Adreno740).
+int boot_log_export_put(uint32_t generation, uint32_t total, uint32_t offset,
+                        const void *data, uint32_t size) {
+    (void)generation;
+    (void)total;
+    (void)offset;
+    (void)data;
+    (void)size;
+    return -1;
 }
 
-void native_adreno_disarm_display_watch(void) {}
+volatile uint32_t native_gpu_dcvs[15];
 
-void native_adreno_register_display_wake(void (*cb)(void *ctx), void *ctx) {
-    (void)cb;
-    (void)ctx;
+unsigned int native_pmap_user_mappings(ppnum_t ppnum, void **first_pmap,
+                                       uint64_t *first_va, char *first_name) {
+    (void)ppnum;
+    if (first_pmap) *first_pmap = nullptr;
+    if (first_va) *first_va = 0ULL;
+    if (first_name) first_name[0] = '\0';
+    return 0u;
+}
+
+struct NativeAdrenoScanoutSurface;
+
+unsigned native_adreno_scanout_keys(struct NativeAdrenoScanoutSurface *out, unsigned cap) {
+    (void)out;
+    (void)cap;
+    return 0u;
+}
+
+const uint64_t *native_adreno_scanout_leaves(uint32_t iova) {
+    (void)iova;
+    return nullptr;
+}
+
+bool native_adreno_dpu_ubwc_ready(void) {
+    return false;
+}
+
+bool native_adreno_is_dpu_scanout_surface(uint64_t first_pa) {
+    (void)first_pa;
+    return false;
+}
+
+bool native_adreno_note_ubwc_surface(uint64_t first_pa, uint32_t bytes,
+                                     uint32_t m0, uint32_t m1, uint32_t m2) {
+    (void)first_pa;
+    (void)bytes;
+    (void)m0;
+    (void)m1;
+    (void)m2;
+    return false;
+}
+
+bool native_adreno_note_ubwc_companion(uint64_t anchor_pa, void *companion_desc,
+                                       uint32_t bytes, uint32_t m0, uint32_t m1, uint32_t m2) {
+    (void)anchor_pa;
+    (void)companion_desc;
+    (void)bytes;
+    (void)m0;
+    (void)m1;
+    (void)m2;
+    return false;
+}
+
+void native_adreno_clear_ubwc_surface(uint64_t first_pa) {
+    (void)first_pa;
+}
+
+void native_adreno_clear_ubwc_by_companion(void *companion_desc) {
+    (void)companion_desc;
 }
 
 }  // extern "C"
