@@ -145,6 +145,9 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72', builder)
         self.assertIn('f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842', builder)
         self.assertIn('7f97ba5a3dcec447a301f79596c115c14f11e53b0d946e83d6cca4c2d9a3d633', builder)
+        for cfg in ('nt01_macos_defconfig', 'nt01_macos_4k_defconfig'):
+            cfg_text = (REPO / 'configs' / cfg).read_text(encoding='utf-8')
+            self.assertIn('CONFIG_XNU_NATIVE_ADRENO=y', cfg_text, f'{cfg} must enable CONFIG_XNU_NATIVE_ADRENO=y')
 
     def test_lp8556_encoding_and_nits_curve(self) -> None:
         # Mirror Nt01Lp8556.h inline math and verify header defines expected regs.
