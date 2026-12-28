@@ -421,15 +421,25 @@ void installOverride(uint64_t *table, unsigned slot, void *fn) {
 }
 
 bool adoptVtable(IOService *device, uint64_t *table, HidKind kind) {
-    void *live = ptrauth_strip(*reinterpret_cast<void **>(device), ptrauth_key_cxx_vtable_pointer);
-    if (!live || !isKernelPtr(live)) return false;
+    void *live = ptrauth_auth_data(
+        *reinterpret_cast<void **>(device), ptrauth_key_cxx_vtable_pointer,
+        ptrauth_blend_discriminator(device, kMetaClassBaseDiv));
+    if (!live || !isKernelPtr(live)) {
+        IOLog("NT01 HID: adoptVtable invalid live vtable\n");
+        return false;
+    }
     for (unsigned i = 0u; i < NT01_HID_VTABLE_SLOTS; ++i) {
-        const uint64_t entry = static_cast<const uint64_t *>(live)[i];
-        const void *raw = ptrauth_strip(reinterpret_cast<const void *>(entry), ptrauth_key_function_pointer);
-        if (!entry || !isKernelPtr(raw)) return false;
-        table[i] = reinterpret_cast<uint64_t>(ptrauth_sign_unauthenticated(
-            const_cast<void *>(raw), ptrauth_key_function_pointer,
-            ptrauth_blend_discriminator(&table[i], nt01_hid_slot_diversity[i])));
+        void *entry = static_cast<void *const *>(live)[i];
+        if (!entry || !isKernelPtr(ptrauth_strip(entry, ptrauth_key_function_pointer))) {
+            IOLog("NT01 HID: adoptVtable invalid slot %u\n", i);
+            return false;
+        }
+        const uint16_t div = nt01_hid_slot_diversity[i];
+        table[i] = reinterpret_cast<uint64_t>(ptrauth_auth_and_resign(
+            entry, ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(&static_cast<void *const *>(live)[i], div),
+            ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(&table[i], div)));
     }
     installOverride(table, NT01_HID_SLOT_GET_META_CLASS, reinterpret_cast<void *>(&hidGetMetaClass));
     installOverride(table, NT01_HID_SLOT_NEW_REPORT_DESC, reinterpret_cast<void *>(&hidNewReportDescriptor));
@@ -482,7 +492,8 @@ const OSMetaClass *ensureHidMetaClass(void) {
 
 IOService *createAndStartHidDevice(const char *product, const char *transport,
                                    unsigned page, unsigned usage,
-                                   unsigned pid, uint64_t *table, HidKind kind) {
+                                   unsigned pid, uint64_t *table, HidKind kind,
+                                   IOService **slotOut) {
     const OSMetaClass *meta = ensureHidMetaClass();
     if (!meta || !gHidResource) return nullptr;
     auto *obj = static_cast<Nt01HidObj *>(OSObject::operator new(sizeof(Nt01HidObj)));
@@ -493,6 +504,7 @@ IOService *createAndStartHidDevice(const char *product, const char *transport,
     auto c2 = reinterpret_cast<C2Fn>(ptrauth_sign_unauthenticated(
         reinterpret_cast<void *>(c2Addr), ptrauth_key_function_pointer, 0));
     c2(obj, meta);
+    const_cast<OSMetaClass *>(meta)->instanceConstructed();
     auto *dev = reinterpret_cast<IOService *>(obj);
     if (!adoptVtable(dev, table, kind) || !dev->init()) {
         dev->release();
@@ -524,7 +536,11 @@ IOService *createAndStartHidDevice(const char *product, const char *transport,
         dev->release();
         return nullptr;
     }
+    // Publish slot pointer BEFORE start() so hidNewReportDescriptor() matches `self`.
+    if (slotOut) *slotOut = dev;
     if (!dev->start(gHidResource)) {
+        if (slotOut) *slotOut = nullptr;
+        IOLog("NT01 HID: %s start failed\n", product);
         dev->detach(gHidResource);
         dev->release();
         return nullptr;
@@ -561,7 +577,7 @@ void startConsumerHidIfNeeded(void) {
     }
     if (!ensureHidFamily() || !acquireHidProvider()) return;
     gConsumerDevice = createAndStartHidDevice(
-        "NT01 Buttons", "SPMI", 0x0Cu, 0x01u, 0x0004u, gBuf->consumerVtable, kHidConsumer);
+        "NT01 Buttons", "SPMI", 0x0Cu, 0x01u, 0x0004u, gBuf->consumerVtable, kHidConsumer, &gConsumerDevice);
     if (gConsumerDevice) {
         gConsumerReport = IOBufferMemoryDescriptor::withCapacity(NT01_HID_CONSUMER_BYTES, kIODirectionNone);
         if (gConsumerReport) {
@@ -573,6 +589,7 @@ void startConsumerHidIfNeeded(void) {
 
 void buttonsOnlyHidWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-btn-hid");
+    IOSleep(2500);
     startConsumerHidIfNeeded();
     thread_terminate(current_thread());
 }
@@ -693,6 +710,9 @@ void touchWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-touch");
     const uint32_t req = native_touch_stage_req;
     gFbRotate = readFbRotate();
+
+    // Let NativeLegacyDisplay and IOSurface finish early registration before loading IOHIDFamily.
+    IOSleep(2500);
 
     // Ensure buttons Consumer Control HID attaches early even if touch SPI fails later.
     startConsumerHidIfNeeded();
@@ -845,13 +865,13 @@ void touchWorker(void *, wait_result_t) {
         }
         if (ensureHidFamily() && acquireHidProvider()) {
             gTouchDevice = createAndStartHidDevice(
-                "NT01 Touchscreen", "SPI", 0x0Du, 0x04u, 0x0001u, gBuf->touchVtable, kHidTouch);
+                "NT01 Touchscreen", "SPI", 0x0Du, 0x04u, 0x0001u, gBuf->touchVtable, kHidTouch, &gTouchDevice);
             if (gTouchDevice) {
                 gTouchReport = IOBufferMemoryDescriptor::withCapacity(
                     NT01_HID_TOUCH_BYTES, kIODirectionNone);
             }
             gPenDevice = createAndStartHidDevice(
-                "NT01 Stylus", "SPI", 0x0Du, 0x02u, 0x0002u, gBuf->penVtable, kHidPen);
+                "NT01 Stylus", "SPI", 0x0Du, 0x02u, 0x0002u, gBuf->penVtable, kHidPen, &gPenDevice);
             if (gPenDevice) {
                 gPenReport = IOBufferMemoryDescriptor::withCapacity(
                     NT01_HID_PEN_BYTES, kIODirectionNone);
@@ -860,7 +880,7 @@ void touchWorker(void *, wait_result_t) {
             PE_parse_boot_argn("nt01-touch-pointer", &enablePtr, sizeof(enablePtr));
             if (enablePtr) {
                 gPointerDevice = createAndStartHidDevice(
-                    "NT01 Pointer", "SPI", 0x01u, 0x02u, 0x0003u, gBuf->pointerVtable, kHidPointer);
+                    "NT01 Pointer", "SPI", 0x01u, 0x02u, 0x0003u, gBuf->pointerVtable, kHidPointer, &gPointerDevice);
                 if (gPointerDevice) {
                     gPointerReport = IOBufferMemoryDescriptor::withCapacity(
                         NT01_HID_POINTER_BYTES, kIODirectionNone);

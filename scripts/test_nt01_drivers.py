@@ -217,11 +217,19 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertLess(touch.index('voteQup1Clocks()'), touch.index('mapRegion(NT01_TB_SE_BASE'))
         self.assertIn('IOHIDResource', touch)
         self.assertIn('nt01_hid_pen_landscape_descriptor', touch)
+        self.assertIn('instanceConstructed()', touch)
+        self.assertIn('if (slotOut) *slotOut = dev;', touch)
+        self.assertLess(touch.index('if (slotOut) *slotOut = dev;'), touch.index('dev->start(gHidResource)'))
+
+        btns = (PKG / 'Nt01Buttons.cpp').read_text(encoding='utf-8')
+        self.assertNotIn('armcpu_spi_attach', btns)
+        self.assertIn('polling observer', btns)
 
         bl = (PKG / 'Nt01Backlight.cpp').read_text(encoding='utf-8')
         self.assertIn('NT01_GCC_I2CHUB_VOTE0_MASK', bl)
         self.assertIn('void sheng_display_standby_notify(bool off)', bl)
         self.assertIn('void sheng_display_standby_wait_awake(void)', bl)
+        self.assertIn('kernel_thread_start(backlightWorker', bl)
 
         stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
         self.assertNotIn('sheng_display_standby_notify(', stubs)

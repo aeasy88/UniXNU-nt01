@@ -11,6 +11,7 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <kern/thread.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
@@ -195,6 +196,7 @@ int lp8556LockedOp(bool isWrite, uint32_t level, uint8_t *outBrt, uint8_t *outCt
     int rc = -110;
     const uint32_t sdaCfg = rd32(pins.va, 0x0000u);
     const uint32_t sclCfg = rd32(pins.va, 0x1000u);
+    uint32_t fw = 0u, ifDis = 0u, clk = 0u, scl = 0u;
     if (clocked) {
         if (sdaCfg == UINT32_MAX || sclCfg == UINT32_MAX ||
             ((sdaCfg >> 2) & 0xfu) == 0u || ((sclCfg >> 2) & 0xfu) == 0u) {
@@ -202,10 +204,10 @@ int lp8556LockedOp(bool isWrite, uint32_t level, uint8_t *outBrt, uint8_t *outCt
         } else if (!mapWindow(se, NT01_I2C3_BASE, 0x4000ULL, true)) {
             rc = -12;
         } else {
-            const uint32_t fw = rd32(se.va, NT01_GENI_FW_REVISION);
-            const uint32_t ifDis = rd32(se.va, NT01_GENI_IF_DISABLE);
-            const uint32_t clk = rd32(se.va, NT01_GENI_CLK_CFG);
-            const uint32_t scl = rd32(se.va, NT01_GENI_SCL_COUNTERS);
+            fw = rd32(se.va, NT01_GENI_FW_REVISION);
+            ifDis = rd32(se.va, NT01_GENI_IF_DISABLE);
+            clk = rd32(se.va, NT01_GENI_CLK_CFG);
+            scl = rd32(se.va, NT01_GENI_SCL_COUNTERS);
             if (((fw >> 8) & 0xffu) != NT01_GENI_PROTO_I2C || (ifDis & 1u) || !(clk & 1u) || !scl) {
                 rc = -95;
             } else {
@@ -267,6 +269,10 @@ int lp8556LockedOp(bool isWrite, uint32_t level, uint8_t *outBrt, uint8_t *outCt
     unmapWindow(cbcrCommon);
     unmapWindow(votes);
     nt01_backlight_stats[11] = rc;
+    if (rc != 0) {
+        IOLog("NT01 Backlight: op wr=%u rc=%d clk=%u sda=0x%x scl=0x%x fw=0x%x dis=0x%x cc=0x%x sc=0x%x\n",
+              isWrite ? 1u : 0u, rc, clocked ? 1u : 0u, sdaCfg, sclCfg, fw, ifDis, clk, scl);
+    }
     return rc;
 }
 
@@ -493,6 +499,34 @@ extern "C" void sheng_display_standby_wait_awake(void) {
     }
 }
 
+static void backlightWorker(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "nt01-backlight");
+    // Let NativeLegacyDisplay, IOSurface, and launchd start unblocked first.
+    IOSleep(3500);
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        nt01_backlight_stats[0] = -5;
+        thread_terminate(current_thread());
+        return;
+    }
+    nt01_backlight_static_init();
+    if (OSMetaClass::postModLoad(handle)) {
+        nt01_backlight_stats[0] = -5;
+        thread_terminate(current_thread());
+        return;
+    }
+    nt01_backlight_stats[0] = 1;
+    Nt01Backlight *bl = OSTypeAlloc(Nt01Backlight);
+    if (!bl || !bl->init() || !bl->attach(IOService::getPlatform()) || !bl->startBacklight()) {
+        OSSafeReleaseNULL(bl);
+        if (nt01_backlight_stats[0] > 0) nt01_backlight_stats[0] = -3;
+        thread_terminate(current_thread());
+        return;
+    }
+    bl->release();
+    thread_terminate(current_thread());
+}
+
 extern "C" void nt01_backlight_probe(void) {
     unsigned enabled = 0u;
     if (!PE_parse_boot_argn("backlight", &enabled, sizeof(enabled)) || enabled != 1u || nt01_backlight_stats[0]) {
@@ -505,22 +539,11 @@ extern "C" void nt01_backlight_probe(void) {
             return;
         }
     }
-    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-    if (!handle) {
-        nt01_backlight_stats[0] = -5;
-        return;
-    }
-    nt01_backlight_static_init();
-    if (OSMetaClass::postModLoad(handle)) {
-        nt01_backlight_stats[0] = -5;
-        return;
-    }
     nt01_backlight_stats[0] = 1;
-    Nt01Backlight *bl = OSTypeAlloc(Nt01Backlight);
-    if (!bl || !bl->init() || !bl->attach(IOService::getPlatform()) || !bl->startBacklight()) {
-        OSSafeReleaseNULL(bl);
-        if (nt01_backlight_stats[0] > 0) nt01_backlight_stats[0] = -3;
-        return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(backlightWorker, nullptr, &thread) == KERN_SUCCESS) {
+        thread_deallocate(thread);
+    } else {
+        nt01_backlight_stats[0] = -4;
     }
-    bl->release();
 }
