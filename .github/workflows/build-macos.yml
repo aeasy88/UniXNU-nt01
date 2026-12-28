@@ -181,6 +181,16 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          if ! echo "$XCODE_DEV" | grep -q 'Xcode_26\.6'; then
+            python3 - <<'PY'
+          from pathlib import Path
+          for p in Path('UniXNU/scripts').glob('*.py'):
+              text = p.read_text(encoding='utf-8')
+              if "'-Wno-unnecessary-virtual-specifier'" in text and "'-Wno-unknown-warning-option'" not in text:
+                  p.write_text(text.replace("'-Wno-unnecessary-virtual-specifier'", "'-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier'"), encoding='utf-8')
+                  print('Patched warning flag in', p)
+          PY
+          fi
 
       - name: Install host tools
         run: |
@@ -278,11 +288,13 @@ jobs:
         id: metal-cache
         uses: actions/cache/restore@v4
         with:
-          key: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-
+          key: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-compiler-host
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
+            ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
 
       - name: Install Rust toolchain for NativeMetal
         if: inputs.mode == 'full'
@@ -399,13 +411,15 @@ jobs:
             uefi-nt01/Build/nt01Pkg/*/FV/SILICIUM_UEFI.fd
 
       - name: Save NativeMetal / Mesa build cache
-        if: inputs.mode == 'full' && steps.metal-cache.outputs.cache-hit != 'true'
+        if: always() && inputs.mode == 'full' && steps.metal-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: nt01-nativemetal-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-compiler-host
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
+            ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
 
       - name: Cleanup proprietary inputs
         if: always()

@@ -348,7 +348,7 @@ public:
                 '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(PACKAGE), *extra]
         run(cmd, cwd=rec['directory'])
 
-    cpp_extra = ('-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
+    cpp_extra = ('-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
                  '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion')
 
     # Display support helpers (IOSurface default surface + optional planar fallbacks).

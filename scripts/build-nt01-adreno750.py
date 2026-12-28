@@ -335,7 +335,7 @@ def main() -> int:
             '-Wall', '-Wextra', '-Werror',
             '-Wno-unused-parameter', '-Wno-incompatible-sysroot', '-Wno-c99-designator',
             '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
-            '-Wno-unnecessary-virtual-specifier',
+            '-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier',
         ]
         result = subprocess.run(command, cwd=recipe['directory'], capture_output=True, text=True)
         if result.returncode:
