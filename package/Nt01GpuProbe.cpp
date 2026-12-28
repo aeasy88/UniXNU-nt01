@@ -156,6 +156,7 @@ boolean_t pmap_valid_address(uint64_t pa);
 unsigned int pmap_cache_attributes(unsigned int pn);
 
 volatile uint32_t nt01_gpu_stats[8];
+void nt01_gpu_dump_diag(const char *tag);
 }
 
 namespace {
