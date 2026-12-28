@@ -288,10 +288,13 @@ jobs:
         id: metal-cache
         uses: actions/cache/restore@v4
         with:
-          key: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-
+          key: nt01-nativemetal-v3-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: nt01-nativemetal-v3-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
+            ${{ steps.cfg.outputs.work }}/tree/.cache/mesa-work
+            ${{ steps.cfg.outputs.work }}/tree/.cache/mesa-tools
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27.cross
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-compiler-host
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
@@ -414,9 +417,12 @@ jobs:
         if: always() && inputs.mode == 'full' && steps.metal-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: nt01-nativemetal-v2-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: nt01-nativemetal-v3-${{ inputs.runner || 'macos-15' }}-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
+            ${{ steps.cfg.outputs.work }}/tree/.cache/mesa-work
+            ${{ steps.cfg.outputs.work }}/tree/.cache/mesa-tools
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27
+            ${{ steps.cfg.outputs.work }}/tree/build/mesa-tu-macos27.cross
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-compiler-host
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
