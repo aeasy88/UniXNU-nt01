@@ -468,6 +468,37 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         'kickOnce full bgra rotated',
     )
 
+    replace_once(
+        'extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));\n',
+        'extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));\n'
+        'extern "C" void nt01_touch_diag_dump(void) __attribute__((weak_import));\n',
+        'nt01_touch_diag_dump declaration',
+    )
+
+    replace_once(
+        '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
+        '        // Qualified original request fields are packed; use memcpy for each\n'
+        "        // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface\n",
+        '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
+        '#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS\n'
+        '        {\n'
+        '            static bool nt01DiagHeld=false;\n'
+        '            if(!nt01DiagHeld) {\n'
+        '                nt01DiagHeld=true;\n'
+        '                unsigned nt01Hold=0u;PE_parse_boot_argn("nt01-diag-hold",&nt01Hold,sizeof(nt01Hold));\n'
+        '                if(nt01Hold>60u)nt01Hold=60u;\n'
+        '                for(unsigned nt01I=0u;nt01I<nt01Hold;++nt01I) {\n'
+        '                    if(&nt01_touch_diag_dump)nt01_touch_diag_dump();\n'
+        '                    IOSleep(1000);\n'
+        '                }\n'
+        '            }\n'
+        '        }\n'
+        '#endif\n'
+        '        // Qualified original request fields are packed; use memcpy for each\n'
+        "        // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface\n",
+        'validateSwap diag hold',
+    )
+
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text, encoding='utf-8')
 

@@ -178,10 +178,14 @@ timeout = 3
 # Test 16 enables landscape orientation (fb-rotate=1, USB-C on the right) and
 # clock-gated touch/stylus/pointer, LP8556 backlight + standby, physical buttons
 # Consumer Control HID, and USB-C OTG host while dropping verbose exec-log=1.
+# Test 16b (e88b912, run 52304589361) reached the macOS 27.3 desktop on hardware;
+# the one-time data-reset=1 is dropped from kernel_args so the initialized SHNGDATA
+# seed persists (payload.install keeps data-reset=1 for the explicit re-initialize flow).
 kernel_args = [
   "serial=3",
   "debug=0x14e",
   "vc-text=1",
+  "nt01-diag-hold=15",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
@@ -229,7 +233,6 @@ kernel_args = [
   "native-ufs-root=1",
   "root-partition=unixnu",
   "data-persist=2",
-  "data-reset=1",
 ]
 # Verified 26C5035r signed-text fixups applied after code-signing validation:
 # 1. QuartzCore IOMFBDisplay::framebuffer_pixel_format (BGRA instead of RGhA under vmm-present)

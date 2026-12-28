@@ -123,6 +123,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
         self.assertIn('root-partition=unixnu', board['payload']['kernel_args'])
         self.assertIn('data-persist=2', board['payload']['kernel_args'])
+        self.assertNotIn('data-reset=1', board['payload']['kernel_args'])
+        self.assertIn('nt01-diag-hold=15', board['payload']['kernel_args'])
         install_args = ' '.join(board['payload']['install']['confirm_args'])
         self.assertIn('data-reset=1', install_args)
         self.assertEqual(board['bootimg']['image']['header_version'], 4)
@@ -220,6 +222,9 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('instanceConstructed()', touch)
         self.assertIn('if (slotOut) *slotOut = dev;', touch)
         self.assertLess(touch.index('if (slotOut) *slotOut = dev;'), touch.index('dev->start(gHidResource)'))
+        self.assertIn('nt01_touch_diag_dump', touch)
+        self.assertIn('NT01 TOUCH DIAG', touch)
+        self.assertIn('native_touch_loop_count', touch)
 
         btns = (PKG / 'Nt01Buttons.cpp').read_text(encoding='utf-8')
         self.assertNotIn('armcpu_spi_attach', btns)
@@ -248,6 +253,8 @@ class TestNt01Drivers(unittest.TestCase):
         builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
         self.assertIn('def stage_legacy_display_source(', builder)
         self.assertIn("'staged-legacy-display' / 'NativeLegacyDisplay.cpp'", builder)
+        self.assertIn('validateSwap diag hold', builder)
+        self.assertIn('nt01_touch_diag_dump declaration', builder)
 
     def test_aw882xx_addresses_and_impedance_bounds(self) -> None:
         c_text = (PKG / 'Nt01Aw882xx.c').read_text(encoding='utf-8')

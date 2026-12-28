@@ -51,6 +51,9 @@ volatile uint32_t native_touch_frames;
 volatile uint32_t native_touch_valid;
 volatile uint32_t native_touch_contacts;
 volatile uint32_t native_touch_hid_reports;
+volatile uint32_t native_touch_loop_count;
+volatile uint32_t native_touch_read_err;
+volatile uint32_t native_touch_irq_skip;
 volatile int native_touch_error;
 volatile int native_touch_last_x = -1;
 volatile int native_touch_last_y = -1;
@@ -671,6 +674,27 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
     }
 }
 
+// Diagnostic line printed from the poll loop and, when nt01-diag-hold is set, from
+// validateSwap() while the text console is still owned, once per second.
+void nt01TouchDiagLog(const char *tag) {
+    const uint32_t irq = gIrqPin.va ? (mmioRd32(gIrqPin, 4u) & 1u) : 0xffffffffu;
+    IOLog("NT01 TOUCH DIAG %s: step=%u req=%u done=%u err=%d frames=%u valid=%u contacts=%u hid=%u loop=%u readerr=%u irqskip=%u irq=0x%x cnt=%u seq=%u last=%d,%d dev=%d%d%d vt=%d%d%d rpt=%d%d%d fw=0x%x spi=%u regs=%x,%x\n",
+          tag,
+          static_cast<unsigned>(native_touch_step), static_cast<unsigned>(native_touch_stage_req),
+          static_cast<unsigned>(native_touch_stage_done), static_cast<int>(native_touch_error),
+          static_cast<unsigned>(native_touch_frames), static_cast<unsigned>(native_touch_valid),
+          static_cast<unsigned>(native_touch_contacts), static_cast<unsigned>(native_touch_hid_reports),
+          static_cast<unsigned>(native_touch_loop_count), static_cast<unsigned>(native_touch_read_err),
+          static_cast<unsigned>(native_touch_irq_skip), irq,
+          static_cast<unsigned>(native_touch_count), static_cast<unsigned>(native_touch_seq),
+          static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y),
+          gTouchDevice ? 1 : 0, gPenDevice ? 1 : 0, gPointerDevice ? 1 : 0,
+          gTouchVtableReady ? 1 : 0, gPenVtableReady ? 1 : 0, gPointerVtableReady ? 1 : 0,
+          gTouchReport ? 1 : 0, gPenReport ? 1 : 0, gPointerReport ? 1 : 0,
+          static_cast<unsigned>(nt01_touch_fw_ver), static_cast<unsigned>(nt01_touch_spi_mode),
+          static_cast<unsigned>(nt01_touch_regs[0]), static_cast<unsigned>(nt01_touch_regs[1]));
+}
+
 bool ensureRunningFirmware(bool allowDownload) {
     struct nt01_nvt_fw_info info = {};
     const uint32_t altBuf = (gChip.event_buf == NT01_NVT_EVENT_BUF_CASCADE)
@@ -909,13 +933,21 @@ void touchWorker(void *, wait_result_t) {
     // Send one initial empty report so WindowServer confirms digitizer liveness.
     publishTouchFrame(rawPoints, 0, prevContacts, prevCount, lastTouchReport, touchSentAny);
 
+    native_touch_step = 5u;
+    IOLog("NT01 Touch: poll loop entered\n");
     for (;;) {
+        native_touch_loop_count = native_touch_loop_count + 1u;
+        if ((native_touch_loop_count & 255u) == 0u) nt01TouchDiagLog("loop");
         const bool irqLow = (mmioRd32(gIrqPin, 4u) & 1u) == 0u;
         if (!irqLow && prevCount == 0u && !penActive) {
             IOSleep(8);
-            if ((mmioRd32(gIrqPin, 4u) & 1u) != 0u) continue;
+            if ((mmioRd32(gIrqPin, 4u) & 1u) != 0u) {
+                native_touch_irq_skip = native_touch_irq_skip + 1u;
+                continue;
+            }
         }
         if (nt01_nvt_read(&gChip, gChip.event_buf, reportBuf, sizeof(reportBuf)) != NT01_NVT_OK) {
+            native_touch_read_err = native_touch_read_err + 1u;
             if (!gUseGpioSpi) (void)nt01_geni_recover(&gGeni);
             IOSleep(16);
             continue;
@@ -1004,6 +1036,10 @@ void touchWorker(void *, wait_result_t) {
 }
 
 }  // namespace
+
+extern "C" void nt01_touch_diag_dump(void) {
+    nt01TouchDiagLog("dump");
+}
 
 extern "C" void nt01_touch_probe(void) {
     unsigned req = 0u;
