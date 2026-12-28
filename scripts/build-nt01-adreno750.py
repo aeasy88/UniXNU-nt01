@@ -260,12 +260,27 @@ def stage_gpu_context_header(adreno_dir: Path, inc_dir: Path) -> None:
     (inc_dir / 'NativeAdrenoGpuContext.h').write_text(text, encoding='utf-8')
 
 
+def stage_gpu_context_source(adreno_dir: Path, inc_dir: Path) -> Path:
+    """Stage NativeAdrenoGpuContext.cpp clamping SMMU stage-1 input width to 39 bits (nt01.dtb use-3-lvl-tables)."""
+    inc_dir.mkdir(parents=True, exist_ok=True)
+    src = adreno_dir / 'NativeAdrenoGpuContext.cpp'
+    text = src.read_text(encoding='utf-8')
+    old = 'input_bits_=NativeAdrenoSmmuInputBits(report->id2);'
+    new = 'input_bits_=NativeAdrenoSmmuInputBits(report->id2);\n        if(input_bits_>39u)input_bits_=39u;'
+    if text.count(old) != 1:
+        raise SystemExit(f'Unexpected NativeAdrenoGpuContext.cpp content at: {old}')
+    dst = inc_dir / 'NativeAdrenoGpuContext.cpp'
+    dst.write_text(text.replace(old, new), encoding='utf-8')
+    return dst
+
+
 def main() -> int:
     fw_dir = resolve_fw_dir()
     fw_paths = verify_firmware(fw_dir)
     OUT.mkdir(parents=True, exist_ok=True)
     generate_headers(GMU_OUT)
     stage_gpu_context_header(ROOT / 'drivers/Adreno740', INC_OUT)
+    staged_gpu_ctx_cpp = stage_gpu_context_source(ROOT / 'drivers/Adreno740', INC_OUT)
 
     c_recipe = json.loads(
         (ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json')
@@ -295,10 +310,13 @@ def main() -> int:
         'target': TRIPLE,
     }, indent=2) + '\n', encoding='utf-8')
 
-    sources += sorted(
-        p for p in (ROOT / 'drivers/Adreno740').glob('NativeAdreno*.cpp')
-        if p.name not in ('NativeAdrenoClient.cpp', 'NativeAdrenoService.cpp', 'NativeAdrenoAccelerator.cpp')
-    )
+    sources += [
+        staged_gpu_ctx_cpp if p.name == 'NativeAdrenoGpuContext.cpp' else p
+        for p in sorted(
+            p for p in (ROOT / 'drivers/Adreno740').glob('NativeAdreno*.cpp')
+            if p.name not in ('NativeAdrenoClient.cpp', 'NativeAdrenoService.cpp', 'NativeAdrenoAccelerator.cpp')
+        )
+    ]
 
     objects: list[Path] = []
     for source in sources:

@@ -237,7 +237,9 @@ static inline void gpb_run(const struct gpb_io *io, unsigned mode, unsigned have
 #define GPB_GCC_DDRSS_GPU_AXI 0x154
 #define GPB_GPLL0_VOTES ((1u << 15) | (1u << 16))
 
-// SM8650 (Lanai) lowest GMU OPP: PLL1 = 520 MHz, RCG sel 3 div 2 -> 260 MHz.
+// SM8650 (Lanai) PLL0 stand-by config & lowest GMU OPP: PLL1 = 520 MHz, RCG sel 3 div 2 -> 260 MHz.
+#define GPB_SM8650_PLL0_L 0x20u
+#define GPB_SM8650_PLL0_ALPHA 0x4aaau
 #define GPB_SM8650_PLL1_L 0x1bu
 #define GPB_SM8650_PLL1_ALPHA 0x1555u
 
@@ -360,6 +362,11 @@ static inline void gpb_gmu_clocks_on(const struct gpb_io *io, struct gpb_result 
     }
     o->step = 2;
     if (!gpb_pll_running(k->pll1_mode, k->pll1_opmode)) {
+        uint32_t m0 = 0, op0 = 0;
+        if (gpb_rd(io, r, GPB_WIN_GPUCC, GPB_CC_PLL0 + GPB_PLL_MODE, &m0) ||
+            gpb_rd(io, r, GPB_WIN_GPUCC, GPB_CC_PLL0 + GPB_PLL_OPMODE, &op0)) goto io;
+        if (!gpb_pll_running(m0, op0) &&
+            gpb_pll_configure(io, r, GPB_CC_PLL0, GPB_SM8650_PLL0_L, GPB_SM8650_PLL0_ALPHA)) goto io;
         if (gpb_pll_configure(io, r, GPB_CC_PLL1, GPB_SM8650_PLL1_L, GPB_SM8650_PLL1_ALPHA)) goto io;
         o->step = 3;
         if (gpb_rd(io, r, GPB_WIN_GPUCC, GPB_CC_PLL1 + GPB_PLL_MODE, &v) ||

@@ -3,22 +3,28 @@
 // On arm64e with -fixup_chains, bare __attribute__((weak)) definitions emit N_WEAK_DEF
 // chained fixup imports that XnuPrelink rejects (imports_count must be 0). Remove the
 // matching stub here when linking each real Stage-3 driver (Adreno/DPU/UFS/DiagExport).
+#include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <mach/boolean.h>
 #include <mach/vm_types.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/types.h>
 
 extern "C" {
+
+void nt01_gpu_dump_diag(const char *tag);
 
 // XNU core optional hooks (kern_exit.o, mac_vfs.o, vfs_syscalls.o)
 // Note: native_owner_root_accepted and native_owner_root_mount_device are now
 // defined by XNU bsd/kern/bsd_init.c under CONFIG_XNU_OWNER_ROOT_AUDIT=y, and
 // native_gpu_addon_stage is defined by XNU bsd/kern/kern_exec.c (zzy-native-gpu-addon-mount.patch).
 void native_exit_trace(int pid, const char *name, int status) {
-    (void)pid;
-    (void)name;
-    (void)status;
+    if (!name) return;
+    if (strcmp(name, "WindowServer") == 0 || strcmp(name, "loginwindow") == 0) {
+        IOLog("NT01 EXIT: pid=%d %s status=0x%x\n", pid, name, static_cast<unsigned>(status));
+        nt01_gpu_dump_diag("exit");
+    }
 }
 
 // ArmCpu idle/sleep/render telemetry hooks
