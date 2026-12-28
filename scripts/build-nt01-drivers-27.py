@@ -477,8 +477,7 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
 
     replace_once(
         '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
-        '        // Qualified original request fields are packed; use memcpy for each\n'
-        "        // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface\n",
+        '        if(ml)return validateSwapMultiLayer(request);\n',
         '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
         '#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS\n'
         '        {\n'
@@ -494,8 +493,7 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            }\n'
         '        }\n'
         '#endif\n'
-        '        // Qualified original request fields are packed; use memcpy for each\n'
-        "        // access. Accept one untransformed, nonplanar BGRA/'&BGA'/'RGhA' surface\n",
+        '        if(ml)return validateSwapMultiLayer(request);\n',
         'validateSwap diag hold',
     )
 
