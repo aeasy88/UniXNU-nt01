@@ -22,6 +22,13 @@ on:
         type: choice
         options: ["16k", "4k"]
         default: "16k"
+      runner:
+        description: "GitHub-hosted macOS arm64 runner image (switch if a pool is saturated)"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+        default: macos-15
       init_data:
         description: "Create a new macOS Data seed when running full mode without a saved seed"
         type: boolean
@@ -115,7 +122,7 @@ jobs:
     name: Build (${{ inputs.mode || 'kernel' }}, ${{ inputs.page_size || '16k' }})
     if: github.event_name == 'workflow_dispatch' && inputs.mode != 'check'
     needs: static-check
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     steps:
       - name: Check out UniXNU-nt01
