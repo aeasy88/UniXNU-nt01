@@ -175,14 +175,13 @@ timeout = 3
 # wifi=1, bluetooth=1, buttons=1) are staged off during first desktop bring-up after
 # Test 9 hit ZTE Crashdump 19D2:0112 on unclocked QUP/SMMU MMIO; re-enable one by one
 # once macOS 27.3 desktop renders.
-# Test 11 adds temporary one-time data-reset=1 (initializes the 108 GiB SHNGDATA
-# window at the tail of unixnu) plus diagnostic vc-text=1 and exec-log=1 so launchd
-# progress prints live on the panel; remove data-reset=1 once SHNGDATA is initialized.
+# Test 16 enables landscape orientation (fb-rotate=1, USB-C on the right) and
+# clock-gated touch/stylus/pointer, LP8556 backlight + standby, physical buttons
+# Consumer Control HID, and USB-C OTG host while dropping verbose exec-log=1.
 kernel_args = [
   "serial=3",
   "debug=0x14e",
   "vc-text=1",
-  "exec-log=1",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
@@ -203,6 +202,7 @@ kernel_args = [
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
   "offline-key-events=1",
+  "fb-rotate=1",
   "vsync=120",
   "vsync-fixed=1",
   "fb-half=2",
@@ -219,6 +219,11 @@ kernel_args = [
   "fb-gpu=1",
   "fb-bgra=1",
   "gpu-preempt=0",
+  "touch=4",
+  "nt01-touch-pointer=1",
+  "backlight=1",
+  "buttons=1",
+  "usb=2",
   "battery=1",
   "native-source-storage=1",
   "native-ufs-root=1",

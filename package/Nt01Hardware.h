@@ -92,19 +92,33 @@
 #define NT01_DSI0_BASE               0x0ae94000ULL
 #define NT01_DSI0_PHY_BASE           0x0ae36000ULL
 
-// Backlight & LCD bias on QUPv3 I2C3 (wrapper 0x009c0000)
+// Backlight & LCD bias on QUPv3 I2C HUB SE8 (wrapper 0x009c0000, SE 0x009a0000, GPIO 206/207)
 #define NT01_QUP_I2C_WRAP_BASE       0x009c0000ULL
 #define NT01_I2C3_BASE               0x009a0000ULL
 #define NT01_I2C3_SPI                472u           // 0x1d8
+#define NT01_I2C3_SDA_GPIO           206u
+#define NT01_I2C3_SCL_GPIO           207u
+#define NT01_GCC_I2CHUB_VOTE0_OFF    0x52008u       // gcc_qupv3_i2c_s_ahb_clk (bit 7) + i2c_core (bit 8)
+#define NT01_GCC_I2CHUB_VOTE0_MASK   ((1u << 7) | (1u << 8))
+#define NT01_GCC_I2CHUB_VOTE1_OFF    0x52010u       // gcc_qupv3_i2c_s8_clk (bit 14)
+#define NT01_GCC_I2CHUB_VOTE1_MASK   (1u << 14)
+#define NT01_GCC_I2CHUB_CBCR_SAHB    0x23000u       // hwcg bit 1
+#define NT01_GCC_I2CHUB_CBCR_CORE    0x23004u
+#define NT01_GCC_I2CHUB_CBCR_SE8     0x170e4u
 #define NT01_LP8556_ADDR             0x2cu
 #define NT01_AW37504_ADDR            0x3eu
-#define NT01_BACKLIGHT_MAX_LEVEL     4095u          // 12-bit LP8556 (DT bl-max-level = 0xfff)
+#define NT01_BACKLIGHT_MAX_LEVEL     4095u          // 12-bit logical range (DT bl-max-level = 0xfff)
 #define NT01_BACKLIGHT_SYSFS_MAX     2047u
 
 // Touch & Pen (Novatek NT36532 Cascade SPI0 under QUPv3_1 wrapper 0x00ac0000)
 #define NT01_QUP1_WRAP_BASE          0x00ac0000ULL
 #define NT01_GCC_QUP1_VOTE_OFFSET    0x52008u
 #define NT01_GCC_QUP1_SE4_VOTE_MASK  ((0xFu << 18) | (1u << 26))
+#define NT01_GCC_QUP1_CBCR_CORE2X    0x23154u
+#define NT01_GCC_QUP1_CBCR_CORE      0x23144u
+#define NT01_GCC_QUP1_CBCR_MAHB      0x2313cu       // hwcg bit 1
+#define NT01_GCC_QUP1_CBCR_SAHB      0x23140u       // hwcg bit 1
+#define NT01_GCC_QUP1_CBCR_SE4       0x183bcu
 #define NT01_TOUCH_SPI_BASE          0x00a90000ULL
 #define NT01_TOUCH_SPI_SIZE          0x00004000ULL
 #define NT01_TOUCH_SPI_NUM           357u           // 0x165
@@ -176,6 +190,9 @@
 #define NT01_DWC3_SMMU_SID           0x40u
 #define NT01_EUSB2_PHY_BASE          0x088e3000ULL
 #define NT01_QMP_USB3_PHY_BASE       0x088e8000ULL
+#define NT01_TCSR_CLKREF_BASE        0x01ff1000ULL
+#define NT01_TCSR_USB3_CLKREF_OFF    0x108u
+#define NT01_TCSR_USB2_CLKREF_OFF    0x118u
 #define NT01_PM8550B_EUSB2_PPID      0x7fdu
 #define NT01_USB_TYPEC_ORIENT_GPIO   29u
 

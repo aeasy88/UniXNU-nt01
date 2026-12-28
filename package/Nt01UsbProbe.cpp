@@ -33,6 +33,7 @@
 #include <ptrauth.h>
 #include <string.h>
 #include "Nt01Hardware.h"
+#include "Nt01Rpmh.h"
 #include "Nt01Usb3Phy.h"
 #include "Nt01UsbOtgAbi.h"
 
@@ -86,7 +87,162 @@ static bool gMetaRegistered;
 static uint32_t gUsbMode;
 static nt01_usb3_phy::State gUsb3;
 
-// ---- PM8550B eUSB2 repeater (SPMI SID 7, PID 0xfd -> PPID 0x7fd) ----
+// ---- SM8650 RPMh rails, GCC clocks, TCSR clkref, eUSB2 HS PHY & PM8550B repeater ----
+
+bool waitBitsMs(volatile uint32_t *reg, uint32_t mask, uint32_t exp, unsigned ms) {
+    for (unsigned i = 0u; i < ms * 10u; ++i) {
+        if ((*reg & mask) == exp) return true;
+        IODelay(100);
+    }
+    return (*reg & mask) == exp;
+}
+
+bool usbPowerRails(void) {
+    uint8_t *db = static_cast<uint8_t *>(IOMallocData(NT01_CMD_DB_SIZE));
+    if (!db) return false;
+    Mmio dbw = {}, rsc = {};
+    bool ok = mapMmio(dbw, NT01_CMD_DB_BASE, NT01_CMD_DB_SIZE) &&
+              mapMmio(rsc, NT01_RPMH_RSC_DRV2_BASE, NT01_RPMH_RSC_SIZE);
+    if (ok) {
+        for (uint32_t i = 0u; i < NT01_CMD_DB_SIZE; i += 4u) {
+            const uint32_t w = dbw.va[i / 4u];
+            memcpy(db + i, &w, 4u);
+        }
+        const QcomRscLayout layout = qcom_rsc_layout(rsc.va[0]);
+        auto send = [&](uint32_t address, uint32_t value) {
+            QcomRpmhWrite writes[16];
+            const unsigned n = qcom_rpmh_active_request(
+                &layout, NT01_RPMH_SHARED_TCS, &address, &value, 1u, writes, 16u);
+            for (unsigned i = 0u; i < n; ++i) {
+                rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + writes[i].offset) / 4u] = writes[i].value;
+            }
+            dsb();
+            IOSleep(2);
+            const unsigned m = qcom_rpmh_finish(&layout, NT01_RPMH_SHARED_TCS, writes, 16u);
+            for (unsigned i = 0u; i < m; ++i) {
+                rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + writes[i].offset) / 4u] = writes[i].value;
+            }
+            dsb();
+        };
+        static const struct { const char *name; uint32_t mv; } kRails[] = {
+            {"ldoi1", 880u},
+            {"ldoi3", 1200u},
+            {"ldog3", 912u},
+            {"ldob15", 1800u},
+            {"ldob5", 3104u},
+        };
+        for (unsigned i = 0u; i < sizeof(kRails) / sizeof(kRails[0]) && ok; ++i) {
+            QcomRpmhResource res = {};
+            if (qcom_cmd_db_find(db, NT01_CMD_DB_SIZE, kRails[i].name, &res) != QcomRpmhOk) {
+                IOLog("NT01 USB: cmd-db missing rail %s\n", kRails[i].name);
+                ok = false;
+                break;
+            }
+            send(res.address + 8u, 7u);
+            send(res.address, kRails[i].mv);
+            send(res.address + 4u, 1u);
+        }
+        QcomRpmhResource xo = {};
+        if (ok && qcom_cmd_db_find(db, NT01_CMD_DB_SIZE, "xo.lvl", &xo) == QcomRpmhOk) {
+            send(xo.address, 3u);
+        } else if (ok) {
+            IOLog("NT01 USB: cmd-db missing xo.lvl\n");
+            ok = false;
+        }
+        Nt01CmdDbBcm sn2 = {};
+        bool sn2Ok = false;
+        if (ok && nt01_cmd_db_find_bcm(db, NT01_CMD_DB_SIZE, "SN2", 1, &sn2) == QcomRpmhOk &&
+            sn2.unit && sn2.width) {
+            const uint64_t x = (((2500000ULL * sn2.width + 15ULL) / 16ULL) * 1000ULL + sn2.unit - 1ULL) / sn2.unit;
+            const uint32_t vote = x < 1ULL ? 1u : (x > 0x3fffULL ? 0x3fffu : static_cast<uint32_t>(x));
+            send(sn2.address, (1u << 30) | (1u << 29) | (vote << 14) | vote);
+            sn2Ok = true;
+        }
+        IOLog("NT01 USB: RPMh rails ok=%u sn2=%u\n", ok ? 1u : 0u, sn2Ok ? 1u : 0u);
+    }
+    unmapMmio(rsc);
+    unmapMmio(dbw);
+    IOFreeData(db, NT01_CMD_DB_SIZE);
+    return ok;
+}
+
+bool usbClocksAndResets(void) {
+    Mmio gcc = {}, tcsr = {};
+    if (!mapMmio(gcc, NT01_GCC_BASE, 0x60000ULL) ||
+        !mapMmio(tcsr, NT01_TCSR_CLKREF_BASE, 0x1000ULL)) {
+        unmapMmio(tcsr);
+        unmapMmio(gcc);
+        return false;
+    }
+    auto enableGdsc = [&](uint32_t off) -> bool {
+        volatile uint32_t *reg = gcc.va + off / 4u;
+        *reg = (*reg & ~1u) | (1u << 11);
+        dsb();
+        return waitBitsMs(reg, 0x80000000u, 0x80000000u, 100u);
+    };
+    auto enableRcg = [&](uint32_t off, uint32_t cfg) -> bool {
+        volatile uint32_t *c = gcc.va + off / 4u;
+        if ((c[1] & 0x71fu) == cfg) return true;
+        c[1] = (c[1] & ~0x71fu) | cfg;
+        dsb();
+        c[0] = c[0] | 1u;
+        dsb();
+        return waitBitsMs(c, 1u, 0u, 10u);
+    };
+    auto enableBranch = [&](uint32_t off) -> bool {
+        volatile uint32_t *reg = gcc.va + off / 4u;
+        *reg = *reg | 1u;
+        dsb();
+        return waitBitsMs(reg, 0x80000000u, 0u, 100u);
+    };
+
+    const bool coreGdsc = enableGdsc(0x39004u);
+    const bool phyGdsc = enableGdsc(0x50018u);
+    bool ok = coreGdsc;
+    if (ok) {
+        volatile uint32_t *coreBcr = gcc.va + 0x39000u / 4u;
+        *coreBcr = *coreBcr | 1u;
+        dsb();
+        IODelay(20);
+        *coreBcr = *coreBcr & ~1u;
+        dsb();
+        ok = enableRcg(0x3902cu, (1u << 8) | 5u) &&
+             enableRcg(0x39044u, 0u) &&
+             enableBranch(0x39088u) &&
+             enableBranch(0x39018u) &&
+             enableBranch(0x3908cu) &&
+             enableBranch(0x39024u) &&
+             enableBranch(0x39028u);
+        if (ok) {
+            tcsr.va[NT01_TCSR_USB2_CLKREF_OFF / 4u] = tcsr.va[NT01_TCSR_USB2_CLKREF_OFF / 4u] | 1u;
+            tcsr.va[NT01_TCSR_USB3_CLKREF_OFF / 4u] = tcsr.va[NT01_TCSR_USB3_CLKREF_OFF / 4u] | 1u;
+            dsb();
+            volatile uint32_t *phyBcr = gcc.va + 0x12000u / 4u;
+            *phyBcr = *phyBcr | 1u;
+            dsb();
+            IODelay(150);
+            *phyBcr = *phyBcr & ~1u;
+            dsb();
+        }
+    }
+    IOLog("NT01 USB: GCC core_gdsc=%u phy_gdsc=%u ok=%u\n",
+          coreGdsc ? 1u : 0u, phyGdsc ? 1u : 0u, ok ? 1u : 0u);
+    unmapMmio(tcsr);
+    unmapMmio(gcc);
+    return ok;
+}
+
+bool initEusb2Phy(void) {
+    Mmio phy = {};
+    if (!mapMmio(phy, NT01_EUSB2_PHY_BASE, 0x1000ULL)) return false;
+    for (const auto &w : nt01_usb3_phy::kSm8650Eusb2Init) {
+        volatile uint32_t *reg = phy.va + w.offset / 4u;
+        *reg = (*reg & ~static_cast<uint32_t>(w.mask)) | w.value;
+        dsb();
+    }
+    unmapMmio(phy);
+    return true;
+}
 
 bool spmiWait(volatile uint32_t *chn) {
     for (unsigned i = 0; i < 1000u; ++i) {
@@ -95,6 +251,14 @@ bool spmiWait(volatile uint32_t *chn) {
         IODelay(10);
     }
     return false;
+}
+
+bool spmiReadByte(volatile uint32_t *obs, uint8_t off, uint8_t *out) {
+    obs[0x00u / 4u] = (1u << 27) | (static_cast<uint32_t>(off) << 4);
+    dsb();
+    if (!spmiWait(obs)) return false;
+    *out = static_cast<uint8_t>(obs[6]);
+    return true;
 }
 
 bool spmiWriteByte(volatile uint32_t *chn, uint8_t off, uint8_t val) {
@@ -106,7 +270,7 @@ bool spmiWriteByte(volatile uint32_t *chn, uint8_t off, uint8_t val) {
 }
 
 bool repeaterEnableHost(void) {
-    Mmio core = {}, cnfg = {}, chn = {};
+    Mmio core = {}, cnfg = {}, obs = {}, chn = {};
     if (!mapMmio(core, NT01_SPMI_CORE_BASE, 0x3000) ||
         !mapMmio(cnfg, NT01_SPMI_CNFG_BASE, 0x2000)) {
         unmapMmio(core);
@@ -122,12 +286,29 @@ bool repeaterEnableHost(void) {
         if (apid < 0 || owner == 0) apid = static_cast<int>(i);
     }
     bool ok = false;
-    if (apid >= 0 &&
-        mapMmio(chn, NT01_SPMI_CHNLS_BASE + 0x1000ULL * static_cast<uint64_t>(apid), 0x1000)) {
-        ok = spmiWriteByte(chn.va, 0xe8u, 0x40u) && spmiWriteByte(chn.va, 0xedu, 0x40u);
+    uint8_t status = 0u;
+    if (apid >= 0) {
+        const uint64_t obsBytes = ((0x20ULL * static_cast<uint32_t>(apid + 1)) + 0xfffULL) & ~0xfffULL;
+        const uint64_t chnBytes = 0x1000ULL * static_cast<uint32_t>(apid + 1);
+        if (mapMmio(obs, NT01_SPMI_OBSRVR_BASE, obsBytes) &&
+            mapMmio(chn, NT01_SPMI_CHNLS_BASE, chnBytes)) {
+            volatile uint32_t *o = obs.va + (0x20u * static_cast<uint32_t>(apid)) / 4u;
+            volatile uint32_t *c = chn.va + (0x1000u * static_cast<uint32_t>(apid)) / 4u;
+            ok = spmiWriteByte(c, 0x46u, 0x80u);
+            for (const auto &t : nt01_usb3_phy::kRepeaterTuneHost) {
+                if (!ok) break;
+                ok = spmiWriteByte(c, t.offset, t.value);
+            }
+            ok = ok && spmiWriteByte(c, 0xe8u, 0x40u) && spmiWriteByte(c, 0xedu, 0x40u);
+            if (ok) {
+                IODelay(50);
+                ok = spmiReadByte(o, 0x08u, &status) && ((status & 0x80u) != 0u);
+            }
+        }
     }
-    IOLog("NT01 USB: PM8550B eUSB2 repeater apid=%d host_clk=%u\n", apid, ok ? 1u : 0u);
+    IOLog("NT01 USB: PM8550B eUSB2 repeater apid=%d st=0x%02x ok=%u\n", apid, status, ok ? 1u : 0u);
     unmapMmio(chn);
+    unmapMmio(obs);
     unmapMmio(cnfg);
     unmapMmio(core);
     return ok;
@@ -144,18 +325,22 @@ bool mapSmmuCoherent(void) {
     if (!mapMmio(smmu, kSmmuBase, kSmmuBytes)) return false;
     const uint32_t idr0 = smmu.va[0x20u / 4u];
     const uint32_t idr1 = smmu.va[0x24u / 4u];
+    const uint32_t idr2 = smmu.va[0x28u / 4u];
+    const uint32_t oas = (idr2 >> 4) & 7u;
     unsigned groups = idr0 & 0xffu;
     if (groups > 128u) groups = 128u;
     const unsigned banks = idr1 & 0xffu;
     const unsigned pages = 1u << (((idr1 >> 28) & 7u) + 1u);
-    if (!groups || banks < 2u || banks > 128u || pages > 128u || (pages + banks) * 4096u > kSmmuBytes) {
+    if ((idr1 >> 31) || !groups || banks < 2u || banks > 128u || pages > 128u ||
+        (pages + banks) * 4096u > kSmmuBytes) {
         unmapMmio(smmu);
         return false;
     }
 
-    // Reuse an existing SMR entry for SID 0x40 if present; otherwise allocate a free SMR + free bank.
+    // Reuse ANY exact SMR entry for SID 0x40 (including bypass S2CR); fail on overlapping masks.
     unsigned freeSlot = 0xffffffffu;
-    uint32_t usedBanksLow = 0u, usedBanksHigh = 0u;
+    unsigned existingSlot = 0xffffffffu;
+    uint64_t usedBanks[2] = {};
     for (unsigned i = 0; i < groups; ++i) {
         const uint32_t smr = smmu.va[(0x800u + 4u * i) / 4u];
         if (!(smr & 0x80000000u)) {
@@ -163,37 +348,38 @@ bool mapSmmuCoherent(void) {
             continue;
         }
         const uint32_t s2cr = smmu.va[(0xc00u + 4u * i) / 4u];
-        const unsigned bank = s2cr & 0x7fu;
-        if (((s2cr >> 16) & 3u) == 0u && bank < 64u) {
-            if (bank < 32u) usedBanksLow |= (1u << bank);
-            else usedBanksHigh |= (1u << (bank - 32u));
+        if (((smr ^ kUsbSid) & 0xffffu & ~((smr >> 16) & 0x7fffu)) == 0u) {
+            if ((smr & 0x7fff7fffu) == kUsbSid && existingSlot == 0xffffffffu) {
+                existingSlot = i;
+            } else {
+                IOLog("NT01 USB: SID 0x%x overlaps SMR[%u]=0x%x S2CR=0x%x\n", kUsbSid, i, smr, s2cr);
+                unmapMmio(smmu);
+                return false;
+            }
         }
-        const uint32_t mask = (smr >> 16) & 0x7fffu;
-        if (((smr ^ kUsbSid) & 0xffffu & ~mask) == 0u && (mask & kUsbSid) == 0u &&
-            ((s2cr >> 16) & 3u) == 0u) {
-            gSmmuSlot = i;
-            gSmmuBank = bank;
+        if (((s2cr >> 16) & 3u) == 0u) {
+            const unsigned bank = s2cr & 0x7fu;
+            usedBanks[bank / 64u] |= 1ULL << (bank % 64u);
         }
     }
-
-    bool newlyAllocated = false;
-    if (gSmmuBank == 0xffffffffu && freeSlot != 0xffffffffu) {
-        // Scan from the upper-middle downward (leave top banks free for UFS/display).
-        for (int b = static_cast<int>(banks) - 4; b >= 0; --b) {
-            const bool busy = (b < 32) ? ((usedBanksLow & (1u << b)) != 0u)
-                                       : (b < 64 && (usedBanksHigh & (1u << (b - 32))) != 0u);
-            if (!busy) {
-                volatile uint32_t *cand = smmu.va + (pages + static_cast<unsigned>(b)) * 1024u;
-                if ((cand[kCbSctlr / 4u] & 1u) == 0u) {
-                    gSmmuSlot = freeSlot;
-                    gSmmuBank = static_cast<uint32_t>(b);
-                    newlyAllocated = true;
-                    break;
+    gSmmuSlot = (existingSlot != 0xffffffffu) ? existingSlot : freeSlot;
+    gSmmuBank = 0xffffffffu;
+    if (gSmmuSlot != 0xffffffffu) {
+        for (unsigned pass = 0u; pass < 2u && gSmmuBank == 0xffffffffu; ++pass) {
+            for (unsigned b = banks - 1u; b-- > 0u;) {
+                if ((usedBanks[b / 64u] >> (b % 64u)) & 1ULL) continue;
+                volatile uint32_t *cand = smmu.va + (pages + b) * 1024u;
+                if (cand[kCbSctlr / 4u] & 1u) continue;
+                if (pass == 0u &&
+                    (smmu.va[(0x1000u + 4u * b) / 4u] != 0u || smmu.va[(0x1800u + 4u * b) / 4u] != 0u)) {
+                    continue;
                 }
+                gSmmuBank = b;
+                break;
             }
         }
     }
-    if (gSmmuBank == 0xffffffffu || gSmmuBank >= banks) {
+    if (gSmmuSlot == 0xffffffffu || gSmmuBank == 0xffffffffu || gSmmuBank >= banks) {
         IOLog("NT01 USB: no SMMU slot/bank available for SID 0x%x\n", kUsbSid);
         unmapMmio(smmu);
         return false;
@@ -228,8 +414,8 @@ bool mapSmmuCoherent(void) {
     }
     const uint64_t pa = gSmmuTable->getPhysicalSegment(0, nullptr, 0);
     smmu.va[(0x1800u + 4u * gSmmuBank) / 4u] = 1u;
-    smmu.va[(0x1000u + 4u * gSmmuBank) / 4u] = (1u << 16) | (0xfu << 12) | (2u << 8);
-    cb[kCbTcr2 / 4u] = 2u | (7u << 15);
+    smmu.va[(0x1000u + 4u * gSmmuBank) / 4u] = (1u << 16) | (0xfu << 12) | (3u << 8);
+    cb[kCbTcr2 / 4u] = oas | (7u << 15);
     cb[kCbTcr / 4u] = 28u | (1u << 8) | (1u << 10) | (3u << 12) | (1u << 23);
     cb[kCbTtbr0 / 4u] = static_cast<uint32_t>(pa);
     cb[kCbTtbr0 / 4u + 1] = static_cast<uint32_t>(pa >> 32);
@@ -243,16 +429,20 @@ bool mapSmmuCoherent(void) {
     dsb();
     for (unsigned i = 0; i < 1000u && (cb[kCbTlbStatus / 4u] & 1u); ++i) IODelay(10);
     cb[kCbFsr / 4u] = cb[kCbFsr / 4u];
-    cb[kCbSctlr / 4u] = 1u | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 8) | (1u << 12);
+    cb[kCbSctlr / 4u] = 1u | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 12);
     dsb();
-    if (newlyAllocated) {
-        smmu.va[(0xc00u + 4u * gSmmuSlot) / 4u] = gSmmuBank;
-        smmu.va[(0x800u + 4u * gSmmuSlot) / 4u] = 0x80000000u | kUsbSid;
-        dsb();
-    }
-    const bool active = (cb[kCbSctlr / 4u] & 1u) != 0u;
-    IOLog("NT01 USB: SMMU slot=%u bank=%u new=%u coherent=%u\n",
-          gSmmuSlot, gSmmuBank, newlyAllocated ? 1u : 0u, active ? 1u : 0u);
+    smmu.va[(0xc00u + 4u * gSmmuSlot) / 4u] = gSmmuBank;
+    dsb();
+    smmu.va[(0x800u + 4u * gSmmuSlot) / 4u] = 0x80000000u | kUsbSid;
+    dsb();
+    const uint32_t sctlrRb = cb[kCbSctlr / 4u];
+    const uint32_t s2crRb = smmu.va[(0xc00u + 4u * gSmmuSlot) / 4u];
+    const uint32_t smrRb = smmu.va[(0x800u + 4u * gSmmuSlot) / 4u];
+    const bool active = ((sctlrRb & 1u) != 0u) &&
+                        ((s2crRb & 0xffu) == gSmmuBank) &&
+                        (smrRb == (0x80000000u | kUsbSid));
+    IOLog("NT01 USB: SMMU slot=%u bank=%u oas=%u new=%u ok=%u\n",
+          gSmmuSlot, gSmmuBank, oas, existingSlot == 0xffffffffu ? 1u : 0u, active ? 1u : 0u);
     unmapMmio(smmu);
     return active;
 }
@@ -688,6 +878,17 @@ static void pinPortsOn(void) {
 static void usbWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-usb");
 
+    // Settle briefly so storage and display finish early registration first.
+    if (gUsbMode >= 2u) IOSleep(6000);
+
+    // Bring up SM8650 RPMh rails, GDSCs, GCC clocks, and TCSR clkrefs BEFORE touching 0x0a600000.
+    if (!usbPowerRails() || !usbClocksAndResets()) {
+        nt01_usb_stats[0] = 0xfffffffeu;
+        IOLog("NT01 USB: rails/clocks failed; aborting safely before DWC3 MMIO\n");
+        thread_terminate(current_thread());
+        return;
+    }
+
     Mmio dwc = {};
     if (!mapMmio(dwc, kDwc3Base, NT01_DWC3_SIZE)) {
         nt01_usb_stats[0] = 0xffffffffu;
@@ -706,9 +907,6 @@ static void usbWorker(void *, wait_result_t) {
         thread_terminate(current_thread());
         return;
     }
-
-    // Settle briefly so storage and display finish early registration first.
-    IOSleep(6000);
 
     if (!gMetaRegistered) {
         void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
@@ -763,7 +961,7 @@ static void usbWorker(void *, wait_result_t) {
         return;
     }
 
-    if (!mapSmmuCoherent() || !repeaterEnableHost() || !switchDwc3ToHost()) {
+    if (!mapSmmuCoherent() || !initEusb2Phy() || !repeaterEnableHost() || !switchDwc3ToHost()) {
         IOLog("NT01 USB: host hardware init aborted\n");
         unmapMmio(dwc);
         thread_terminate(current_thread());

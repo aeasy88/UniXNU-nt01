@@ -1,8 +1,31 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* macOS 27.3 native HID descriptors and report packers for NT01 (1800x2880). */
+/* macOS 27.3 native HID descriptors and report packers for NT01 (1800x2880 portrait / 2880x1800 landscape). */
 #include "Nt01Hid.h"
 
 #include <string.h>
+
+/* Consumer Control (0x0C/0x01), Report ID 2, 2 bytes (ID + 1 byte bitmask):
+ * bit 0: AC Home (0x0223), bit 1: Power (0x0030), bit 2: Volume Increment (0x00E9),
+ * bit 3: Volume Decrement (0x00EA), bits 4..7: padding. */
+const uint8_t nt01_hid_consumer_descriptor[] = {
+    0x05u, 0x0Cu,
+    0x09u, 0x01u,
+    0xA1u, 0x01u,
+    0x85u, NT01_HID_CONSUMER_REPORT_ID,
+    0x15u, 0x00u,
+    0x25u, 0x01u,
+    0x75u, 0x01u,
+    0x95u, 0x04u,
+    0x0Au, 0x23u, 0x02u,
+    0x09u, 0x30u,
+    0x09u, 0xE9u,
+    0x09u, 0xEAu,
+    0x81u, 0x02u,
+    0x75u, 0x04u,
+    0x95u, 0x01u,
+    0x81u, 0x03u,
+    0xC0u,
+};
 
 /* 10-finger Touch Screen (0x0D/0x04), Report ID 3, 62 bytes:
  * Touch Valid (0x47) MUST be 1 on both active (0x03) and tip-up (0x02) reports,
@@ -27,8 +50,8 @@ const uint8_t nt01_hid_touch_descriptor[] = {
     0xC0u,
 };
 
-/* Active Stylus Digitizer (0x0D/0x02 -> 0x20), Report ID 4, 10 bytes:
- * Logical 0..18000 x 0..28800, Physical 146.5mm x 234.4mm (10.9" portrait 312 DPI). */
+/* Active Stylus Digitizer (0x0D/0x02 -> 0x20), Report ID 4, 10 bytes (portrait):
+ * Logical 0..18000 x 0..28800, Physical 148.0mm x 237.0mm (dtbo_a.img 0x94 x 0xed). */
 const uint8_t nt01_hid_pen_descriptor[] = {
     0x05u, 0x0Du, 0x09u, 0x02u, 0xA1u, 0x01u,
     0x85u, NT01_HID_PEN_REPORT_ID,
@@ -38,10 +61,10 @@ const uint8_t nt01_hid_pen_descriptor[] = {
     0x75u, 0x03u, 0x95u, 0x01u, 0x81u, 0x03u,
     0x05u, 0x01u, 0x55u, 0x0Eu, 0x65u, 0x11u,
     0x09u, 0x30u, 0x15u, 0x00u, 0x26u, 0x50u, 0x46u, /* 18000 */
-    0x35u, 0x00u, 0x46u, 0xB9u, 0x05u,               /* 1465 (146.5 mm) */
+    0x35u, 0x00u, 0x46u, 0xC8u, 0x05u,               /* 1480 (148.0 mm) */
     0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u,
     0x09u, 0x31u, 0x26u, 0x80u, 0x70u,               /* 28800 */
-    0x46u, 0x28u, 0x09u,                             /* 2344 (234.4 mm) */
+    0x46u, 0x42u, 0x09u,                             /* 2370 (237.0 mm) */
     0x81u, 0x02u,
     0x05u, 0x0Du, 0x55u, 0x00u, 0x65u, 0x00u,
     0x09u, 0x30u, 0x26u, 0xFFu, 0x0Fu, 0x45u, 0x00u,
@@ -52,7 +75,32 @@ const uint8_t nt01_hid_pen_descriptor[] = {
     0xC0u, 0xC0u,
 };
 
-/* Optional absolute desktop pointer fallback (0x01/0x02, 5 bytes, no Report ID). */
+/* Active Stylus Digitizer (0x0D/0x02 -> 0x20), Report ID 4, 10 bytes (landscape):
+ * Logical 0..28800 x 0..18000, Physical 237.0mm x 148.0mm. */
+const uint8_t nt01_hid_pen_landscape_descriptor[] = {
+    0x05u, 0x0Du, 0x09u, 0x02u, 0xA1u, 0x01u,
+    0x85u, NT01_HID_PEN_REPORT_ID,
+    0x09u, 0x20u, 0xA1u, 0x00u,
+    0x09u, 0x42u, 0x09u, 0x44u, 0x09u, 0x5Au, 0x09u, 0x3Cu, 0x09u, 0x32u,
+    0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x05u, 0x81u, 0x02u,
+    0x75u, 0x03u, 0x95u, 0x01u, 0x81u, 0x03u,
+    0x05u, 0x01u, 0x55u, 0x0Eu, 0x65u, 0x11u,
+    0x09u, 0x30u, 0x15u, 0x00u, 0x26u, 0x80u, 0x70u, /* 28800 */
+    0x35u, 0x00u, 0x46u, 0x42u, 0x09u,               /* 2370 (237.0 mm) */
+    0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u,
+    0x09u, 0x31u, 0x26u, 0x50u, 0x46u,               /* 18000 */
+    0x46u, 0xC8u, 0x05u,                             /* 1480 (148.0 mm) */
+    0x81u, 0x02u,
+    0x05u, 0x0Du, 0x55u, 0x00u, 0x65u, 0x00u,
+    0x09u, 0x30u, 0x26u, 0xFFu, 0x0Fu, 0x45u, 0x00u,
+    0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u,
+    0x09u, 0x3Du, 0x09u, 0x3Eu,
+    0x15u, 0xC4u, 0x25u, 0x3Cu, 0x35u, 0xC4u, 0x45u, 0x3Cu, 0x65u, 0x14u,
+    0x75u, 0x08u, 0x95u, 0x02u, 0x81u, 0x02u,
+    0xC0u, 0xC0u,
+};
+
+/* Absolute desktop pointer (0x01/0x02, 5 bytes, no Report ID). */
 const uint8_t nt01_hid_pointer_descriptor[] = {
     0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u,
     0x09u, 0x01u, 0xA1u, 0x00u,
@@ -64,8 +112,10 @@ const uint8_t nt01_hid_pointer_descriptor[] = {
     0xC0u, 0xC0u,
 };
 
+const unsigned nt01_hid_consumer_descriptor_bytes = (unsigned)sizeof(nt01_hid_consumer_descriptor);
 const unsigned nt01_hid_touch_descriptor_bytes = (unsigned)sizeof(nt01_hid_touch_descriptor);
 const unsigned nt01_hid_pen_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_descriptor);
+const unsigned nt01_hid_pen_landscape_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_landscape_descriptor);
 const unsigned nt01_hid_pointer_descriptor_bytes = (unsigned)sizeof(nt01_hid_pointer_descriptor);
 
 struct bit_writer {
@@ -83,6 +133,13 @@ static void put_bits(struct bit_writer *w, uint32_t value, unsigned bits) {
         if ((value >> i) & 1u) w->report[idx] |= (uint8_t)(1u << off);
         w->bit++;
     }
+}
+
+unsigned nt01_hid_consumer_report(uint32_t mask, uint8_t *report, size_t bytes) {
+    if (!report || bytes < NT01_HID_CONSUMER_BYTES) return 0u;
+    report[0] = NT01_HID_CONSUMER_REPORT_ID;
+    report[1] = (uint8_t)(mask & 0x0Fu);
+    return NT01_HID_CONSUMER_BYTES;
 }
 
 unsigned nt01_hid_touch_report(const struct nt01_hid_contact *contacts, unsigned count,
@@ -117,7 +174,7 @@ unsigned nt01_hid_pen_report(int in_range, int tip, int barrel1, int barrel2,
                              int8_t tilt_x, int8_t tilt_y,
                              uint8_t *report, size_t bytes) {
     if (!report || bytes < NT01_HID_PEN_BYTES) return 0u;
-    if (x > 18000u) x = 18000u;
+    if (x > 28800u) x = 28800u;
     if (y > 28800u) y = 28800u;
     if (pressure > 4095u) pressure = 4095u;
     if (tilt_x > 60) tilt_x = 60;
@@ -153,6 +210,56 @@ unsigned nt01_hid_pointer_report(int down, uint16_t x, uint16_t y,
     report[3] = (uint8_t)(y & 0xFFu);
     report[4] = (uint8_t)(y >> 8);
     return NT01_HID_POINTER_BYTES;
+}
+
+void nt01_rotate_point(unsigned rot, unsigned raw_x, unsigned raw_y,
+                       unsigned phys_w, unsigned phys_h,
+                       unsigned *out_x, unsigned *out_y,
+                       unsigned *out_w, unsigned *out_h) {
+    if (phys_w == 0u || phys_h == 0u) return;
+    if (raw_x >= phys_w) raw_x = phys_w - 1u;
+    if (raw_y >= phys_h) raw_y = phys_h - 1u;
+    if (rot == 1u) {
+        /* 90 deg CCW (USB-C on right): display (lx,ly)->(physW-1-ly, lx); inverse (tx,ty)->(ty, physW-1-tx). */
+        if (out_x) *out_x = raw_y;
+        if (out_y) *out_y = (phys_w - 1u) - raw_x;
+        if (out_w) *out_w = phys_h;
+        if (out_h) *out_h = phys_w;
+    } else if (rot == 3u) {
+        /* 90 deg CW (USB-C on left): display (lx,ly)->(ly, physH-1-lx); inverse (tx,ty)->(physH-1-ty, tx). */
+        if (out_x) *out_x = (phys_h - 1u) - raw_y;
+        if (out_y) *out_y = raw_x;
+        if (out_w) *out_w = phys_h;
+        if (out_h) *out_h = phys_w;
+    } else {
+        if (out_x) *out_x = raw_x;
+        if (out_y) *out_y = raw_y;
+        if (out_w) *out_w = phys_w;
+        if (out_h) *out_h = phys_h;
+    }
+}
+
+void nt01_rotate_tilt(unsigned rot, int8_t raw_tx, int8_t raw_ty,
+                      int8_t *out_tx, int8_t *out_ty) {
+    int tx = raw_tx;
+    int ty = raw_ty;
+    if (rot == 1u) {
+        const int nx = ty;
+        const int ny = -tx;
+        tx = nx;
+        ty = ny;
+    } else if (rot == 3u) {
+        const int nx = -ty;
+        const int ny = tx;
+        tx = nx;
+        ty = ny;
+    }
+    if (tx > 60) tx = 60;
+    if (tx < -60) tx = -60;
+    if (ty > 60) ty = 60;
+    if (ty < -60) ty = -60;
+    if (out_tx) *out_tx = (int8_t)tx;
+    if (out_ty) *out_ty = (int8_t)ty;
 }
 
 unsigned nt01_hid_report_bits(const uint8_t *desc, size_t bytes, unsigned report_id) {

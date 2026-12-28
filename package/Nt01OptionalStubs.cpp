@@ -88,14 +88,6 @@ bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa,
     return !cur_active;
 }
 
-void sheng_display_standby_notify(bool off) {
-    (void)off;
-}
-
-bool sheng_display_standby_wait_awake(void) {
-    return true;
-}
-
 int sheng_dpu_vblank_register(void (*cb)(void *), void *ctx) {
     (void)cb;
     (void)ctx;

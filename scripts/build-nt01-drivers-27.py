@@ -24,7 +24,7 @@ import sys
 # Ensure UniXNU scripts/ is importable when invoked via `device:scripts/build-nt01-drivers-27.py`.
 ROOT = Path.cwd().resolve()
 sys.path.insert(0, str(ROOT / 'scripts'))
-from kernel_target import ARCH, IOS_VERSION, TRIPLE  # noqa: E402
+from kernel_target import ARCH, IOS_VERSION, TRIPLE, check_object  # noqa: E402
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
 PACKAGE = DEVICE / 'package'
@@ -157,6 +157,319 @@ def discriminator(name: str) -> int:
         b |= c << (8 * i)
     v[3] ^= b; rounds(2); v[0] ^= b; v[2] ^= 0xff; rounds(4)
     return (v[0] ^ v[1] ^ v[2] ^ v[3]) % 0xffff + 1
+
+
+def stage_legacy_display_source(src: Path, dst: Path) -> None:
+    """Stage NativeLegacyDisplay.cpp with NT01 landscape fb-rotate (1=90 CCW, 3=90 CW) support."""
+    text = src.read_text(encoding='utf-8').replace('\r\n', '\n')
+
+    def replace_once(old: str, new: str, label: str) -> None:
+        nonlocal text
+        require(text.count(old) == 1, f'stage_legacy_display_source anchor mismatch ({label}): count={text.count(old)}')
+        text = text.replace(old, new, 1)
+
+    rot_helpers = '''// NT01 landscape rotation helpers (fb-rotate=1: 90 CCW / USB-C right; fb-rotate=3: 90 CW / USB-C left).
+static inline unsigned nt01FbRotate() {
+    unsigned rot=0;PE_parse_boot_argn("fb-rotate",&rot,sizeof(rot));
+    return (rot==1u || rot==3u)?rot:0u;
+}
+static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
+                                const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot) {
+    if((rot!=1u && rot!=3u) || physW!=logH || physH!=logW || !physW || !physH ||
+       dstStride<uint64_t(physW)*4 || srcStride<uint64_t(logW)*4 ||
+       dstStride*(physH-1)+uint64_t(physW)*4>dstLength || srcStride*(logH-1)+uint64_t(logW)*4>srcLength)return false;
+    const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
+    volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
+    uint32_t tile[16][16];
+    for(uint32_t by=0;by<logH;by+=16u) {
+        const uint32_t th=(logH-by<16u)?(logH-by):16u;
+        for(uint32_t bx=0;bx<logW;bx+=16u) {
+            const uint32_t tw=(logW-bx<16u)?(logW-bx):16u;
+            if(rot==1u) {
+                for(uint32_t sy=0;sy<th;++sy) {
+                    const uint32_t *inRow=reinterpret_cast<const uint32_t *>(srcBytes+srcStride*(by+sy))+bx;
+                    const uint32_t col=th-1u-sy;
+                    for(uint32_t sx=0;sx<tw;++sx)tile[sx][col]=inRow[sx];
+                }
+                const uint32_t px0=physW-by-th;
+                for(uint32_t sx=0;sx<tw;++sx) {
+                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(bx+sx))+px0;
+                    for(uint32_t i=0;i<th;++i)outRow[i]=tile[sx][i];
+                }
+            } else {
+                for(uint32_t sy=0;sy<th;++sy) {
+                    const uint32_t *inRow=reinterpret_cast<const uint32_t *>(srcBytes+srcStride*(by+sy))+bx;
+                    for(uint32_t sx=0;sx<tw;++sx)tile[sx][sy]=inRow[sx];
+                }
+                for(uint32_t sx=0;sx<tw;++sx) {
+                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(physH-1u-(bx+sx)))+by;
+                    for(uint32_t sy=0;sy<th;++sy)outRow[sy]=tile[sx][sy];
+                }
+            }
+        }
+    }
+    return true;
+}
+static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
+                                const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot) {
+    const uint8_t *table=halfTable();
+    if(!table || (rot!=1u && rot!=3u) || physW!=logH || physH!=logW || !physW || !physH ||
+       dstStride<uint64_t(physW)*4 || srcStride<uint64_t(logW)*8 ||
+       dstStride*(physH-1)+uint64_t(physW)*4>dstLength || srcStride*(logH-1)+uint64_t(logW)*8>srcLength)return false;
+    const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
+    volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
+    uint32_t tile[16][16];
+    for(uint32_t by=0;by<logH;by+=16u) {
+        const uint32_t th=(logH-by<16u)?(logH-by):16u;
+        for(uint32_t bx=0;bx<logW;bx+=16u) {
+            const uint32_t tw=(logW-bx<16u)?(logW-bx):16u;
+            if(rot==1u) {
+                for(uint32_t sy=0;sy<th;++sy) {
+                    const uint64_t *inRow=reinterpret_cast<const uint64_t *>(srcBytes+srcStride*(by+sy))+bx;
+                    const uint32_t col=th-1u-sy;
+                    for(uint32_t sx=0;sx<tw;++sx) {
+                        const uint64_t p=inRow[sx];
+                        const uint32_t r=uint32_t(p)&0xffff,g=uint32_t(p>>16)&0xffff,b=uint32_t(p>>32)&0xffff;
+                        const uint32_t rv=(r&0x8000)?0:table[r],gv=(g&0x8000)?0:table[g],bv=(b&0x8000)?0:table[b];
+                        tile[sx][col]=0xff000000u|(rv<<16)|(gv<<8)|bv;
+                    }
+                }
+                const uint32_t px0=physW-by-th;
+                for(uint32_t sx=0;sx<tw;++sx) {
+                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(bx+sx))+px0;
+                    for(uint32_t i=0;i<th;++i)outRow[i]=tile[sx][i];
+                }
+            } else {
+                for(uint32_t sy=0;sy<th;++sy) {
+                    const uint64_t *inRow=reinterpret_cast<const uint64_t *>(srcBytes+srcStride*(by+sy))+bx;
+                    for(uint32_t sx=0;sx<tw;++sx) {
+                        const uint64_t p=inRow[sx];
+                        const uint32_t r=uint32_t(p)&0xffff,g=uint32_t(p>>16)&0xffff,b=uint32_t(p>>32)&0xffff;
+                        const uint32_t rv=(r&0x8000)?0:table[r],gv=(g&0x8000)?0:table[g],bv=(b&0x8000)?0:table[b];
+                        tile[sx][sy]=0xff000000u|(rv<<16)|(gv<<8)|bv;
+                    }
+                }
+                for(uint32_t sx=0;sx<tw;++sx) {
+                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(physH-1u-(bx+sx)))+by;
+                    for(uint32_t sy=0;sy<th;++sy)outRow[sy]=tile[sx][sy];
+                }
+            }
+        }
+    }
+    return true;
+}
+static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
+                                 const void *src,uint64_t srcLength,uint64_t srcStride,
+                                 const uint32_t srcRect[4],const uint32_t dstRect[4],
+                                 int isHalf,const uint8_t *table,uint32_t bgColor,unsigned rot) {
+    if((rot!=1u && rot!=3u) || !physW || !physH || dstStride<uint64_t(physW)*4 ||
+       dstStride*(physH-1)+uint64_t(physW)*4>dstLength)return 0;
+    const uint32_t logW=physH,logH=physW;
+    if(dstRect[0]>logW || dstRect[2]>logW-dstRect[0] || dstRect[1]>logH || dstRect[3]>logH-dstRect[1])return 0;
+    if(isHalf && !table)return 0;
+    if(!native_legacy_fill_pixels(dst,dstLength,dstStride,physW,physH,bgColor))return 0;
+    if(!dstRect[2] || !dstRect[3] || !srcRect[2] || !srcRect[3])return 1;
+    const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
+    volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
+    const uint64_t bpp=isHalf?8ull:4ull;
+    for(uint32_t dy=0;dy<dstRect[3];++dy) {
+        const uint32_t sy=srcRect[1]+uint32_t((uint64_t(dy)*srcRect[3])/dstRect[3]);
+        const uint64_t rowOff=srcStride*sy;
+        if(rowOff+uint64_t(srcRect[0]+srcRect[2])*bpp>srcLength)return 0;
+        const uint32_t ly=dstRect[1]+dy;
+        for(uint32_t dx=0;dx<dstRect[2];++dx) {
+            const uint32_t sx=srcRect[0]+uint32_t((uint64_t(dx)*srcRect[2])/dstRect[2]);
+            const uint32_t lx=dstRect[0]+dx;
+            uint32_t pxVal=0;
+            if(isHalf) {
+                uint64_t p=0;memcpy(&p,srcBytes+rowOff+uint64_t(sx)*8ull,8);
+                const uint32_t r=uint32_t(p)&0xffff,g=uint32_t(p>>16)&0xffff,b=uint32_t(p>>32)&0xffff;
+                const uint32_t rv=(r&0x8000)?0:table[r],gv=(g&0x8000)?0:table[g],bv=(b&0x8000)?0:table[b];
+                pxVal=0xff000000u|(rv<<16)|(gv<<8)|bv;
+            } else {
+                memcpy(&pxVal,srcBytes+rowOff+uint64_t(sx)*4ull,4);
+            }
+            const uint32_t px=(rot==1u)?(physW-1u-ly):ly;
+            const uint32_t py=(rot==1u)?lx:(physH-1u-lx);
+            *reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*py+uint64_t(px)*4ull)=pxVal;
+        }
+    }
+    return 1;
+}
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+// macOS: the family's swap-info sender (swap_info_notify_dispatch_gated, bound by the build) and this kernel's own async result'''
+
+    replace_once(
+        '#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS\n'
+        '// macOS: the family\'s swap-info sender (swap_info_notify_dispatch_gated, bound by the build) and this kernel\'s own async result',
+        rot_helpers,
+        'inject rotation helpers',
+    )
+
+    replace_once(
+        '        if(valid) {\n'
+        '            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==video.v_width && height==video.v_height;',
+        '        if(valid) {\n'
+        '            const unsigned rot=nt01FbRotate();\n'
+        '            const bool rotSwapped=(rot==1u || rot==3u);\n'
+        '            const uint32_t logW=uint32_t(rotSwapped?video.v_height:video.v_width);\n'
+        '            const uint32_t logH=uint32_t(rotSwapped?video.v_width:video.v_height);\n'
+        '            installBootDimensions(logW,logH);\n'
+        '            uint32_t width=0,height=0;getDisplayDimensions(&width,&height);\n'
+        '            valid=width==logW && height==logH;',
+        'startHardware logical dims',
+    )
+
+    replace_once(
+        '            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||\n'
+        '               !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '            }\n'
+        '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            directToBoot();\n'
+        '            noteScanTaken(request,&scanBlank);\n'
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {',
+        '            const unsigned brot=nt01FbRotate();\n'
+        '            const bool brotSwapped=(brot==1u || brot==3u);\n'
+        '            if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '               (brotSwapped?blank.v_height:blank.v_width)!=bw || (brotSwapped?blank.v_width:blank.v_height)!=bh ||\n'
+        '               blank.v_depth!=32 || blank.v_rotate ||\n'
+        '               !native_legacy_surface_bounds(uint32_t(blank.v_width),uint32_t(blank.v_height),blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {\n'
+        '                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '            }\n'
+        '            if(snapshotPin.deferFallbackKickIfActive())return;\n'
+        '            if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}\n'
+        '            directToBoot();\n'
+        '            noteScanTaken(request,&scanBlank);\n'
+        '            if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),blank.v_rowBytes,uint32_t(blank.v_width),uint32_t(blank.v_height),0xff000000U)) {',
+        'kickOnce blank swap',
+    )
+
+    replace_once(
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {',
+        '           PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||\n'
+        '           ((nt01FbRotate()==1u || nt01FbRotate()==3u)?video.v_height:video.v_width)!=width ||\n'
+        '           ((nt01FbRotate()==1u || nt01FbRotate()==3u)?video.v_width:video.v_height)!=height ||\n'
+        '           video.v_depth!=32 || video.v_rotate ||\n'
+        '           !native_legacy_surface_bounds(uint32_t(video.v_width),uint32_t(video.v_height),video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {',
+        'kickOnce normal dims',
+    )
+
+    replace_once(
+        '        const bool nativeFull=native_legacy_is_full_rect(srcRect,width,height) &&\n'
+        '            native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;',
+        '        const unsigned rot=nt01FbRotate();\n'
+        '        const bool rotSwapped=(rot==1u || rot==3u);\n'
+        '        const bool nativeFull=native_legacy_is_full_rect(srcRect,width,height) &&\n'
+        '            native_legacy_is_full_rect(dstRect,width,height) && surfW>=width && surfH>=height;',
+        'kickOnce rot flags',
+    )
+
+    replace_once(
+        '        if(nativeFull && directOn && !half && !gpuBypass && latchRequest)stat(5);',
+        '        if(nativeFull && directOn && !rotSwapped && !half && !gpuBypass && latchRequest)stat(5);',
+        'kickOnce directOn stat',
+    )
+    replace_once(
+        '        if(nativeFull && directOn && !half && !gpuBypass && !latchRequest) {',
+        '        if(nativeFull && directOn && !rotSwapped && !half && !gpuBypass && !latchRequest) {',
+        'kickOnce directOn flip',
+    )
+    replace_once(
+        '        if(!nativeFull && directOn && fenceTimer && !latchRequest) {',
+        '        if(!nativeFull && directOn && !rotSwapped && fenceTimer && !latchRequest) {',
+        'kickOnce directOn partial',
+    )
+    replace_once(
+        '        if(nativeFull && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        '        if(nativeFull && !rotSwapped && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {',
+        'kickOnce gpu_offer gate',
+    )
+
+    replace_once(
+        '            const int blitted=native_legacy_blit_scaled(\n'
+        '                reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),video.v_rowBytes,width,height,\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U);',
+        '            const int blitted=rotSwapped\n'
+        '                ? nt01BlitScaledRotated(\n'
+        '                    reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),video.v_rowBytes,uint32_t(video.v_width),uint32_t(video.v_height),\n'
+        '                    reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                    srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U,rot)\n'
+        '                : native_legacy_blit_scaled(\n'
+        '                    reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                    bootMapping->getLength(),video.v_rowBytes,width,height,\n'
+        '                    reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,\n'
+        '                    srcRect,dstRect,half?1:0,half?halfTable():nullptr,0xff000000U);',
+        'kickOnce scaled blit',
+    )
+
+    replace_once(
+        '            if(!convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {',
+        '            const bool halfOk=rotSwapped\n'
+        '                ? nt01CopyRotatedHalf(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,\n'
+        '                    uint32_t(video.v_width),uint32_t(video.v_height),\n'
+        '                    reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height,rot)\n'
+        '                : convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,\n'
+        '                    reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height);\n'
+        '            if(!halfOk) {',
+        'kickOnce half copy',
+    )
+
+    replace_once(
+        '        if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '            bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),\n'
+        '            source->getLength(),sourceStride,width,height)) {\n'
+        '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+        '        }\n'
+        '        if(!native_legacy_prepare_scanout()) {\n'
+        '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '        }\n'
+        '        uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '        uint64_t stored=UINT64_MAX;',
+        '        if(rotSwapped) {\n'
+        '            if(!native_legacy_prepare_scanout()) {\n'
+        '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '            }\n'
+        '            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '            if(!nt01CopyRotatedBgra(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '                bootMapping->getLength(),video.v_rowBytes,uint32_t(video.v_width),uint32_t(video.v_height),\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height,rot)) {\n'
+        '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+        '            }\n'
+        '            __asm__ volatile("dsb sy" ::: "memory");\n'
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n'
+        '            native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n'
+        '            finishTransfer(request,false,mach_absolute_time());\n'
+        '            return;\n'
+        '        }\n'
+        '        if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
+        '            bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),\n'
+        '            source->getLength(),sourceStride,width,height)) {\n'
+        '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
+        '        }\n'
+        '        if(!native_legacy_prepare_scanout()) {\n'
+        '            OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
+        '        }\n'
+        '        uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
+        '        uint64_t stored=UINT64_MAX;',
+        'kickOnce full bgra rotated',
+    )
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(text, encoding='utf-8')
 
 
 def main() -> int:
@@ -295,8 +608,39 @@ public:
     header += f'}};\nstatic_assert(sizeof(IOMobileFramebufferLegacy)=={abi["instance_size"]},"Original instance extent");\n'
     (OUT / 'OriginalLegacyFramebufferABI.h').write_text(header, encoding='utf-8')
 
-    print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
+    cpp_rec = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
+    c_rec = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
+
+    def compile_unit(rec: dict, src: Path, dst: Path, extra: tuple[str, ...] = ()) -> None:
+        cmd, args, idx = [], rec['arguments'], 0
+        while idx < len(args):
+            val = args[idx]
+            if val == rec['file']:
+                cmd.append(str(src))
+            elif val == '-o':
+                cmd += ['-o', str(dst)]
+                idx += 1
+            elif val in ('-MF', '-MT', '-MJ'):
+                idx += 1
+            elif val == '-Xclang' and args[idx + 1].startswith('-W'):
+                idx += 1
+            elif not val.startswith('-W'):
+                cmd.append(val)
+            idx += 1
+        cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(PACKAGE), *extra]
+        run(cmd, cwd=rec['directory'])
+
+    cpp_extra = ('-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
+                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion')
+
+    staged_display = OUT / 'staged-legacy-display' / 'NativeLegacyDisplay.cpp'
+    stage_legacy_display_source(ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', staged_display)
     obj = OUT / 'NativeLegacyDisplay.o'
+    compile_unit(cpp_rec, staged_display, obj,
+                 cpp_extra + ('-I', str(OUT), '-I', str(ROOT / 'drivers/GopFramebuffer')))
+    check_object(obj.read_bytes(), 'NativeLegacyDisplay')
+    print(f'NativeLegacyDisplay (staged landscape): -Werror build and {TRIPLE} object audit passed')
     raw = obj.read_bytes()
     symbols = object_symbols(raw)
     compiled = object_vtable(raw, symbols, '__ZTV19NativeLegacyDisplay', len(slots))
@@ -324,32 +668,6 @@ public:
     late = OUT / 'NativeLegacyDisplay.late.o'
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
-
-    cpp_rec = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
-    c_rec = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
-
-    def compile_unit(rec: dict, src: Path, dst: Path, extra: tuple[str, ...] = ()) -> None:
-        cmd, args, idx = [], rec['arguments'], 0
-        while idx < len(args):
-            val = args[idx]
-            if val == rec['file']:
-                cmd.append(str(src))
-            elif val == '-o':
-                cmd += ['-o', str(dst)]
-                idx += 1
-            elif val in ('-MF', '-MT', '-MJ'):
-                idx += 1
-            elif val == '-Xclang' and args[idx + 1].startswith('-W'):
-                idx += 1
-            elif not val.startswith('-W'):
-                cmd.append(val)
-            idx += 1
-        cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(PACKAGE), *extra]
-        run(cmd, cwd=rec['directory'])
-
-    cpp_extra = ('-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
-                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion')
 
     # Display support helpers (IOSurface default surface + optional planar fallbacks).
     support = OUT / 'Nt01DisplaySupport27.cpp'

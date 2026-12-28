@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// TI LP8556 (0x2c) 12-bit panel backlight driver over GENI I2C3 (0x009a0000, SPI 472) for NT01.
-// Impersonates AppleARMBacklight safely under arm64e PAC via getMetaClass() override so
-// CoreBrightness / WindowServer recognize backlight-control on macOS 27.3.
+// TI LP8556 (0x2c) panel backlight driver over QUPv3 I2C HUB SE8 (0x009a0000, GPIO 206/207)
+// for NT01 (SM8650). Uses SM8650 GCC clock voting + CBCR unhalt polling + register-preserving
+// polled GENI I2C (zero IRQ storm, zero unclocked MMIO hazard) and impersonates
+// AppleARMBacklight safely under arm64e PAC for macOS 27.3 CoreBrightness / WindowServer.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
-#include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -22,8 +23,19 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void nt01_backlight_static_init(void) __asm__("__GLOBAL__sub_I_Nt01Backlight.cpp");
-extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 
+// [0] stage (1=mapped, 2=hw_ok, 3=published, 4=AppleARMBacklight, <0=err)
+// [1] setProperties requests
+// [2] last written logical level (0..4095)
+// [3] initial readback logical level
+// [4] initial LP8556 reg 0x00 | (reg 0x01 << 8)
+// [5] i2c errors
+// [6] last i2c error_status
+// [7] standby off transitions
+// [8] i2c successes
+// [9] standby wake transitions
+// [10] saved awake level
+// [11] last hw op rc
 extern "C" {
 volatile int32_t nt01_backlight_stats[12];
 }
@@ -32,46 +44,246 @@ namespace {
 constexpr uint32_t kMaxNits = 500u;
 constexpr uint32_t kMinNits = 1u;
 constexpr uint32_t kMidNits = 140u;
-constexpr uint32_t kStepDeadlineMs = 25u;
-constexpr uint32_t kPollMs = 1u;
-constexpr uint32_t kAttachMs = 250u;
-constexpr uint32_t kAttachTries = 240u;
 
 struct Window {
     IOMemoryMap *map;
     volatile uint32_t *va;
 };
 
-Window gSe;
-volatile uint32_t gIrqStatus;
-IOInterruptEventSource *volatile gInbox;
+IOLock *gHwLock;
+uint8_t gSavedDevCtrl = 0x85u;
+bool gDevCtrlKnown = false;
+uint32_t gAwakeLevel = NT01_LP8556_MAX_12BIT;
+bool gPanelBlanked = false;
 volatile uint64_t gRequest;
 
-bool mapWindow(Window &w, uint64_t base, uint64_t size) {
+bool mapWindow(Window &w, uint64_t base, uint64_t size, bool writable) {
     IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
-    w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    w.map = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache | (writable ? 0 : kIOMapReadOnly)) : nullptr;
     if (mem) mem->release();
     w.va = w.map ? reinterpret_cast<volatile uint32_t *>(w.map->getVirtualAddress()) : nullptr;
     return w.va != nullptr;
 }
 
-uint32_t rd32(volatile uint32_t *base, uint32_t reg) { return base[reg / 4u]; }
-void wr32(volatile uint32_t *base, uint32_t reg, uint32_t val) {
+void unmapWindow(Window &w) {
+    if (w.map) {
+        w.map->release();
+        w.map = nullptr;
+    }
+    w.va = nullptr;
+}
+
+inline uint32_t rd32(volatile uint32_t *base, uint32_t reg) { return base[reg / 4u]; }
+inline void wr32(volatile uint32_t *base, uint32_t reg, uint32_t val) {
     base[reg / 4u] = val;
     __asm__ volatile("dsb sy" ::: "memory");
 }
-uint32_t ioRead(void *ctx, uint32_t reg) { return rd32(static_cast<volatile uint32_t *>(ctx), reg); }
-void ioWrite(void *ctx, uint32_t reg, uint32_t val) { wr32(static_cast<volatile uint32_t *>(ctx), reg, val); }
 
-void seIrq(void *) {
-    if (!gSe.va) return;
-    const uint32_t st = rd32(gSe.va, NT01_GENI_M_IRQ_STATUS);
-    if (st & NT01_GENI_M_TX_WATERMARK) wr32(gSe.va, NT01_GENI_TX_WATERMARK, 0u);
-    if (st) wr32(gSe.va, NT01_GENI_M_IRQ_CLEAR, st);
-    __atomic_fetch_or(&gIrqStatus, st, __ATOMIC_RELEASE);
-    nt01_backlight_stats[7] = nt01_backlight_stats[7] + 1;
-    IOInterruptEventSource *inbox = gInbox;
-    if (inbox && st) inbox->interruptOccurred(nullptr, nullptr, 0);
+constexpr uint32_t kSavedGeniRegs[] = {
+    NT01_GENI_DMA_MODE, NT01_GENI_TX_PACK0, NT01_GENI_TX_PACK1, NT01_GENI_RX_PACK0,
+    NT01_GENI_RX_PACK1, NT01_GENI_BYTE_GRAN, NT01_GENI_TX_WATERMARK, NT01_GENI_TX_LEN,
+    NT01_GENI_RX_LEN, NT01_GENI_M_IRQ_EN, NT01_GENI_SE_IRQ_EN,
+};
+
+struct PolledBus {
+    Nt01GeniI2c i2c;
+    volatile uint32_t *base;
+    uint32_t saved[sizeof(kSavedGeniRegs) / sizeof(kSavedGeniRegs[0])];
+    bool configured;
+};
+
+uint32_t busRead(void *ctx, uint32_t reg) {
+    return rd32(static_cast<PolledBus *>(ctx)->base, reg);
+}
+
+void busWriteMasked(void *ctx, uint32_t reg, uint32_t val) {
+    PolledBus *b = static_cast<PolledBus *>(ctx);
+    const uint32_t eff = (reg == NT01_GENI_SE_IRQ_EN) ? (val & ~NT01_GENI_SE_M_IRQ_EN) : val;
+    wr32(b->base, reg, eff);
+}
+
+bool busPrepare(PolledBus &bus, volatile uint32_t *seVa) {
+    bus.base = seVa;
+    for (unsigned i = 0u; i < sizeof(kSavedGeniRegs) / sizeof(kSavedGeniRegs[0]); ++i) {
+        bus.saved[i] = rd32(seVa, kSavedGeniRegs[i]);
+    }
+    wr32(seVa, NT01_GENI_SE_IRQ_EN, rd32(seVa, NT01_GENI_SE_IRQ_EN) & ~NT01_GENI_SE_M_IRQ_EN);
+    bus.configured = true;
+    const Nt01GeniIo io = {busRead, busWriteMasked, &bus};
+    return nt01_geni_i2c_prepare(&bus.i2c, &io, NT01_LP8556_ADDR, nullptr) == 0;
+}
+
+void busRelease(PolledBus &bus) {
+    if (!bus.configured) return;
+    for (unsigned i = 0u; i < sizeof(kSavedGeniRegs) / sizeof(kSavedGeniRegs[0]); ++i) {
+        wr32(bus.base, kSavedGeniRegs[i], bus.saved[i]);
+    }
+    bus.configured = false;
+}
+
+bool busTransfer(PolledBus &bus, uint8_t regAddr, uint8_t &val, bool isWrite) {
+    if (rd32(bus.base, NT01_GENI_STATUS) & 0x1001u) return false;
+    const int rc = isWrite ? nt01_geni_i2c_start_write(&bus.i2c, regAddr, val)
+                           : nt01_geni_i2c_start_read(&bus.i2c, regAddr);
+    if (rc != 0) return false;
+    int res = Nt01GeniPending;
+    for (unsigned phase = 0u; phase < 3u && res == Nt01GeniPending; ++phase) {
+        for (unsigned spin = 0u; spin < 100u && res == Nt01GeniPending; ++spin) {
+            const uint32_t st = rd32(bus.base, NT01_GENI_M_IRQ_STATUS);
+            if (st) {
+                wr32(bus.base, NT01_GENI_M_IRQ_CLEAR, st);
+                res = nt01_geni_i2c_event(&bus.i2c, st);
+            }
+            if (res == Nt01GeniPending) IODelay(20);
+        }
+        if (res == Nt01GeniPending) res = nt01_geni_i2c_timeout(&bus.i2c);
+    }
+    if (res != Nt01GeniDone) {
+        nt01_backlight_stats[5] = nt01_backlight_stats[5] + 1;
+        nt01_backlight_stats[6] = static_cast<int32_t>(bus.i2c.error_status);
+        return false;
+    }
+    nt01_backlight_stats[8] = nt01_backlight_stats[8] + 1;
+    if (!isWrite) val = bus.i2c.data;
+    return true;
+}
+
+// Vote SM8650 QUPv3 I2C HUB SE8 clocks, poll CBCRs unhalted, check GPIO 206/207 mux,
+// run a polled LP8556 read or write, then release only newly added clock votes.
+int lp8556LockedOp(bool isWrite, uint32_t level, uint8_t *outBrt, uint8_t *outCtrl) {
+    Window votes = {}, cbcrCommon = {}, cbcrSe = {}, pins = {}, se = {};
+    if (!mapWindow(votes, NT01_GCC_BASE + 0x52000ULL, 0x1000ULL, true) ||
+        !mapWindow(cbcrCommon, NT01_GCC_BASE + 0x23000ULL, 0x1000ULL, false) ||
+        !mapWindow(cbcrSe, NT01_GCC_BASE + 0x17000ULL, 0x1000ULL, false) ||
+        !mapWindow(pins, NT01_TLMM_BASE + NT01_I2C3_SDA_GPIO * 0x1000ULL, 0x2000ULL, false)) {
+        unmapWindow(pins);
+        unmapWindow(cbcrSe);
+        unmapWindow(cbcrCommon);
+        unmapWindow(votes);
+        return -12;
+    }
+
+    const uint32_t v0Before = rd32(votes.va, NT01_GCC_I2CHUB_VOTE0_OFF & 0xfffu);
+    const uint32_t v1Before = rd32(votes.va, NT01_GCC_I2CHUB_VOTE1_OFF & 0xfffu);
+    if (v0Before == UINT32_MAX || v1Before == UINT32_MAX) {
+        unmapWindow(pins);
+        unmapWindow(cbcrSe);
+        unmapWindow(cbcrCommon);
+        unmapWindow(votes);
+        return -19;
+    }
+    const uint32_t add0 = NT01_GCC_I2CHUB_VOTE0_MASK & ~v0Before;
+    const uint32_t add1 = NT01_GCC_I2CHUB_VOTE1_MASK & ~v1Before;
+    if (add0) wr32(votes.va, NT01_GCC_I2CHUB_VOTE0_OFF & 0xfffu, v0Before | add0);
+    if (add1) wr32(votes.va, NT01_GCC_I2CHUB_VOTE1_OFF & 0xfffu, v1Before | add1);
+
+    bool clocked = false;
+    for (unsigned i = 0u; i < 25u; ++i) {
+        const uint32_t sahb = rd32(cbcrCommon.va, NT01_GCC_I2CHUB_CBCR_SAHB & 0xfffu);
+        const uint32_t core = rd32(cbcrCommon.va, NT01_GCC_I2CHUB_CBCR_CORE & 0xfffu);
+        const uint32_t se8  = rd32(cbcrSe.va, NT01_GCC_I2CHUB_CBCR_SE8 & 0xfffu);
+        const bool sahbOk = sahb != UINT32_MAX && (!(sahb >> 31) || (sahb & 2u));
+        const bool coreOk = core != UINT32_MAX && !(core >> 31);
+        const bool se8Ok  = se8  != UINT32_MAX && !(se8  >> 31);
+        if (sahbOk && coreOk && se8Ok) {
+            clocked = true;
+            break;
+        }
+        IODelay(40);
+    }
+
+    int rc = -110;
+    const uint32_t sdaCfg = rd32(pins.va, 0x0000u);
+    const uint32_t sclCfg = rd32(pins.va, 0x1000u);
+    if (clocked) {
+        if (sdaCfg == UINT32_MAX || sclCfg == UINT32_MAX ||
+            ((sdaCfg >> 2) & 0xfu) == 0u || ((sclCfg >> 2) & 0xfu) == 0u) {
+            rc = -16;
+        } else if (!mapWindow(se, NT01_I2C3_BASE, 0x4000ULL, true)) {
+            rc = -12;
+        } else {
+            const uint32_t fw = rd32(se.va, NT01_GENI_FW_REVISION);
+            const uint32_t ifDis = rd32(se.va, NT01_GENI_IF_DISABLE);
+            const uint32_t clk = rd32(se.va, NT01_GENI_CLK_CFG);
+            const uint32_t scl = rd32(se.va, NT01_GENI_SCL_COUNTERS);
+            if (((fw >> 8) & 0xffu) != NT01_GENI_PROTO_I2C || (ifDis & 1u) || !(clk & 1u) || !scl) {
+                rc = -95;
+            } else {
+                PolledBus bus = {};
+                if (!busPrepare(bus, se.va)) {
+                    rc = -19;
+                } else if (!isWrite) {
+                    uint8_t brt = 0u, ctrl = 0u;
+                    if (busTransfer(bus, NT01_LP8556_REG_BRIGHTNESS, brt, false) &&
+                        busTransfer(bus, NT01_LP8556_REG_DEV_CTRL, ctrl, false)) {
+                        gSavedDevCtrl = ctrl;
+                        gDevCtrlKnown = true;
+                        if (outBrt) *outBrt = brt;
+                        if (outCtrl) *outCtrl = ctrl;
+                        rc = 0;
+                    } else {
+                        rc = -6;
+                    }
+                } else {
+                    if (!gDevCtrlKnown) {
+                        uint8_t ctrl = 0u;
+                        if (busTransfer(bus, NT01_LP8556_REG_DEV_CTRL, ctrl, false)) {
+                            gSavedDevCtrl = ctrl;
+                            gDevCtrlKnown = true;
+                        }
+                    }
+                    uint8_t brt8 = nt01_lp8556_level_to_8bit(level);
+                    uint8_t ctrl = nt01_lp8556_dev_ctrl_for_level(gSavedDevCtrl, level);
+                    bool ok = false;
+                    if (level == 0u) {
+                        ok = busTransfer(bus, NT01_LP8556_REG_BRIGHTNESS, brt8, true) &&
+                             busTransfer(bus, NT01_LP8556_REG_DEV_CTRL, ctrl, true);
+                    } else {
+                        ok = busTransfer(bus, NT01_LP8556_REG_DEV_CTRL, ctrl, true) &&
+                             busTransfer(bus, NT01_LP8556_REG_BRIGHTNESS, brt8, true);
+                    }
+                    if (ok) {
+                        gSavedDevCtrl = ctrl;
+                        gDevCtrlKnown = true;
+                        nt01_backlight_stats[2] = static_cast<int32_t>(nt01_lp8556_clamp(level));
+                        rc = 0;
+                    } else {
+                        rc = -121;
+                    }
+                }
+                busRelease(bus);
+            }
+            unmapWindow(se);
+        }
+    }
+
+    if (add1) wr32(votes.va, NT01_GCC_I2CHUB_VOTE1_OFF & 0xfffu,
+                   rd32(votes.va, NT01_GCC_I2CHUB_VOTE1_OFF & 0xfffu) & ~add1);
+    if (add0) wr32(votes.va, NT01_GCC_I2CHUB_VOTE0_OFF & 0xfffu,
+                   rd32(votes.va, NT01_GCC_I2CHUB_VOTE0_OFF & 0xfffu) & ~add0);
+
+    unmapWindow(pins);
+    unmapWindow(cbcrSe);
+    unmapWindow(cbcrCommon);
+    unmapWindow(votes);
+    nt01_backlight_stats[11] = rc;
+    return rc;
+}
+
+int lp8556ReadInitial(uint8_t *outBrt, uint8_t *outCtrl) {
+    if (!gHwLock) return -12;
+    IOLockLock(gHwLock);
+    const int rc = lp8556LockedOp(false, 0u, outBrt, outCtrl);
+    IOLockUnlock(gHwLock);
+    return rc;
+}
+
+int lp8556SetHardware(uint32_t level) {
+    if (!gHwLock) return -12;
+    IOLockLock(gHwLock);
+    const int rc = lp8556LockedOp(true, level, nullptr, nullptr);
+    IOLockUnlock(gHwLock);
+    return rc;
 }
 }  // namespace
 
@@ -80,165 +292,27 @@ static Nt01Backlight *volatile gInstance;
 
 class Nt01Backlight : public IOService {
     OSDeclareDefaultStructors(Nt01Backlight)
-    enum Step : uint8_t { StepNone, StepReadLsb, StepReadMsb, StepWriteLsb, StepWriteMsb };
-    static constexpr uint32_t NT01_LP8556_MAX_LEVEL_INIT = 2048u;
     static inline const OSMetaClass *gAppleClass = nullptr;
     static inline bool gImpersonating = false;
 
-    Nt01GeniI2c bus = {};
-    Step step = StepNone;
-    bool started = false, usable = false, published = false, irqMode = false;
-    uint8_t lsb = 0;
-    int32_t written = -1;
-    uint32_t level = NT01_LP8556_MAX_LEVEL_INIT;
-    uint32_t target = NT01_LP8556_MAX_LEVEL_INIT;
-    uint32_t sending = 0;
-    uint32_t attachTries = 0;
-    uint64_t deadline = 0;
+    uint32_t level = NT01_LP8556_MAX_12BIT / 2u;
     IOWorkLoop *loop = nullptr;
-    IOTimerEventSource *tick = nullptr;
     IOTimerEventSource *request = nullptr;
-    IOTimerEventSource *attachTimer = nullptr;
-    IOInterruptEventSource *inbox = nullptr;
 
-    static uint64_t now() { return mach_absolute_time(); }
-    static uint64_t after(uint32_t ms) {
-        uint64_t delta = 0;
-        nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &delta);
-        return now() + delta;
-    }
-
-    void kick() {
-        if (!usable || nt01_geni_i2c_busy(&bus)) return;
-        int rc = 0;
-        if (!started) {
-            step = StepReadLsb;
-            rc = nt01_geni_i2c_start_read(&bus, NT01_LP8556_REG_BRT_LOW);
-        } else if (written != (int32_t)target) {
-            uint8_t l = 0, m = 0;
-            sending = target;
-            nt01_lp8556_encode(sending, &l, &m);
-            step = StepWriteLsb;
-            rc = nt01_geni_i2c_start_write(&bus, NT01_LP8556_REG_BRT_LOW, l);
-        } else {
-            step = StepNone;
-            return;
-        }
-        if (rc) {
-            step = StepNone;
-            return;
-        }
-        deadline = after(kStepDeadlineMs);
-    }
-
-    void finished(int result) {
-        const bool ok = (result == Nt01GeniDone);
-        if (!ok) {
-            nt01_backlight_stats[5] = nt01_backlight_stats[5] + 1;
-            nt01_backlight_stats[6] = (int32_t)bus.error_status;
-        } else {
-            nt01_backlight_stats[8] = nt01_backlight_stats[8] + 1;
-        }
-        int rc = 0;
-        switch (step) {
-        case StepReadLsb:
-            if (ok) {
-                lsb = bus.data;
-                step = StepReadMsb;
-                rc = nt01_geni_i2c_start_read(&bus, NT01_LP8556_REG_BRT_HIGH);
-            } else {
-                started = true;
-                written = -1;
-                nt01_backlight_stats[3] = -1;
-            }
-            break;
-        case StepReadMsb:
-            started = true;
-            written = ok ? (int32_t)nt01_lp8556_decode(lsb, bus.data) : -1;
-            nt01_backlight_stats[3] = written;
-            break;
-        case StepWriteLsb:
-            if (ok) {
-                uint8_t m = 0;
-                nt01_lp8556_encode(sending, nullptr, &m);
-                step = StepWriteMsb;
-                rc = nt01_geni_i2c_start_write(&bus, NT01_LP8556_REG_BRT_HIGH, m);
-            } else {
-                written = (int32_t)sending;
-            }
-            break;
-        case StepWriteMsb:
-            written = (int32_t)sending;
-            if (ok) nt01_backlight_stats[2] = (int32_t)sending;
-            break;
-        default:
-            break;
-        }
-        if (rc) nt01_backlight_stats[5] = nt01_backlight_stats[5] + 1;
-        if (nt01_geni_i2c_busy(&bus)) {
-            deadline = after(kStepDeadlineMs);
-            return;
-        }
-        step = StepNone;
-        if (!published && started) publishFirst();
-        kick();
-    }
-
-    void service() {
-        uint32_t st = __atomic_exchange_n(&gIrqStatus, 0u, __ATOMIC_ACQUIRE);
-        if (!irqMode && gSe.va) {
-            const uint32_t direct = rd32(gSe.va, NT01_GENI_M_IRQ_STATUS);
-            if (direct) wr32(gSe.va, NT01_GENI_M_IRQ_CLEAR, direct);
-            st |= direct;
-        }
-        if (st && nt01_geni_i2c_busy(&bus)) {
-            const int res = nt01_geni_i2c_event(&bus, st);
-            if (res != Nt01GeniPending) finished(res);
-        }
-        if (nt01_geni_i2c_busy(&bus) && now() >= deadline) {
-            const int res = nt01_geni_i2c_timeout(&bus);
-            if (res != Nt01GeniPending) finished(res);
-            else deadline = after(kStepDeadlineMs);
-        }
-        if (!nt01_geni_i2c_busy(&bus)) tick->cancelTimeout();
-        else if (!irqMode) tick->setTimeoutMS(kPollMs);
-        else tick->wakeAtTime((AbsoluteTime)deadline);
-    }
-
-    static void inboxFired(OSObject *owner, IOInterruptEventSource *, int) {
-        if (Nt01Backlight *self = static_cast<Nt01Backlight *>(owner)) self->service();
-    }
-    static void tickFired(OSObject *owner, IOTimerEventSource *) {
-        if (Nt01Backlight *self = static_cast<Nt01Backlight *>(owner)) self->service();
-    }
     static void requestFired(OSObject *owner, IOTimerEventSource *) {
         Nt01Backlight *self = static_cast<Nt01Backlight *>(owner);
         if (!self) return;
         const uint64_t req = __atomic_exchange_n(&gRequest, 0ull, __ATOMIC_ACQUIRE);
         if (req >> 63) {
-            self->target = nt01_lp8556_clamp((uint32_t)(req & 0xfffu));
-            self->level = self->target;
-            self->kick();
-            self->service();
-        }
-    }
-    static void attachFired(OSObject *owner, IOTimerEventSource *sender) {
-        Nt01Backlight *self = static_cast<Nt01Backlight *>(owner);
-        if (!self || self->irqMode) return;
-        if (!&armcpu_spi_attach) {
-            nt01_backlight_stats[9] = -1;
-            return;
-        }
-        const int rc = armcpu_spi_attach(32u + NT01_I2C3_SPI, false, seIrq, nullptr, nullptr, nullptr);
-        if (rc == kIOReturnNotReady && ++self->attachTries < kAttachTries) {
-            sender->setTimeoutMS(kAttachMs);
-            return;
-        }
-        if (!rc) {
-            self->irqMode = true;
-            nt01_backlight_stats[9] = 1;
-        } else {
-            nt01_backlight_stats[9] = rc;
+            const uint32_t goal = nt01_lp8556_clamp(static_cast<uint32_t>(req & 0xfffu));
+            self->level = goal;
+            if (goal > 0u) {
+                __atomic_store_n(&gAwakeLevel, goal, __ATOMIC_RELEASE);
+                nt01_backlight_stats[10] = static_cast<int32_t>(goal);
+            }
+            if (!__atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE) || goal == 0u) {
+                (void)lp8556SetHardware(goal);
+            }
         }
     }
 
@@ -288,9 +362,30 @@ class Nt01Backlight : public IOService {
         OSSafeReleaseNULL(params);
     }
 
-    void publishFirst() {
-        published = true;
-        if (nt01_backlight_stats[3] > 0) level = target = (uint32_t)nt01_backlight_stats[3];
+public:
+    bool startBacklight() {
+        loop = IOWorkLoop::workLoop();
+        request = IOTimerEventSource::timerEventSource(this, &Nt01Backlight::requestFired);
+        if (!loop || !request || loop->addEventSource(request)) return false;
+
+        uint8_t initBrt = 0u, initCtrl = 0u;
+        const int rc = lp8556ReadInitial(&initBrt, &initCtrl);
+        if (rc != 0) {
+            nt01_backlight_stats[0] = -2;
+            IOLog("NT01 Backlight: LP8556 I2C HUB SE8 probe skipped/failed rc=%d\n", rc);
+            return false;
+        }
+        nt01_backlight_stats[4] = static_cast<int32_t>(static_cast<uint32_t>(initBrt) | (static_cast<uint32_t>(initCtrl) << 8));
+        // In PWM-only firmware boot, register 0x00 may read 0x00 or 0xFF while panel is lit via DCS PWM.
+        const uint32_t initial = (initBrt > 0u) ? nt01_lp8556_8bit_to_level(initBrt) : NT01_LP8556_MAX_12BIT;
+        level = initial;
+        __atomic_store_n(&gAwakeLevel, initial, __ATOMIC_RELEASE);
+        nt01_backlight_stats[3] = static_cast<int32_t>(initial);
+        nt01_backlight_stats[10] = static_cast<int32_t>(initial);
+
+        __atomic_store_n(&gInstance, this, __ATOMIC_RELEASE);
+        nt01_backlight_stats[0] = 2;
+
         if (impersonate()) {
             setProperty("NativeSandboxGrantProcess", "WindowServer,corebrightnessd");
             setProperty("backlight-control", true);
@@ -300,7 +395,7 @@ class Nt01Backlight : public IOService {
                 data->release();
             }
         }
-        const int32_t table[3] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};
+        const int32_t table[3] = {static_cast<int32_t>(kMinNits << 16), static_cast<int32_t>(kMidNits << 16), static_cast<int32_t>(kMaxNits << 16)};
         if (OSData *marketing = OSData::withBytes(table, sizeof(table))) {
             setProperty("backlight-marketing-table", marketing);
             marketing->release();
@@ -314,42 +409,8 @@ class Nt01Backlight : public IOService {
         publishParams(level);
         registerService();
         nt01_backlight_stats[0] = gAppleClass ? 4 : 3;
-        IOLog("NT01 Backlight: LP8556 @0x%02x ready (initial=%u/4095)\n", NT01_LP8556_ADDR, level);
-    }
-
-    static IOReturn beginAction(OSObject *owner, void *, void *, void *, void *) {
-        Nt01Backlight *self = static_cast<Nt01Backlight *>(owner);
-        if (!self) return kIOReturnBadArgument;
-        self->kick();
-        if (!self->published && self->started) self->publishFirst();
-        self->attachTimer->setTimeoutMS(1);
-        return kIOReturnSuccess;
-    }
-
-public:
-    bool startBacklight() {
-        loop = IOWorkLoop::workLoop();
-        tick = IOTimerEventSource::timerEventSource(this, &Nt01Backlight::tickFired);
-        request = IOTimerEventSource::timerEventSource(this, &Nt01Backlight::requestFired);
-        attachTimer = IOTimerEventSource::timerEventSource(this, &Nt01Backlight::attachFired);
-        inbox = IOInterruptEventSource::interruptEventSource(this, &Nt01Backlight::inboxFired);
-        if (!loop || !tick || !request || !attachTimer || !inbox) return false;
-        if (loop->addEventSource(tick) || loop->addEventSource(request) ||
-            loop->addEventSource(attachTimer) || loop->addEventSource(inbox)) {
-            return false;
-        }
-        const Nt01GeniIo io = {ioRead, ioWrite, (void *)gSe.va};
-        uint32_t cfg = 0;
-        usable = (nt01_geni_i2c_prepare(&bus, &io, NT01_LP8556_ADDR, &cfg) == 0);
-        nt01_backlight_stats[4] = (int32_t)cfg;
-        if (!usable) {
-            nt01_backlight_stats[0] = -2;
-            return false;
-        }
-        gInbox = inbox;
-        __atomic_store_n(&gInstance, this, __ATOMIC_RELEASE);
-        nt01_backlight_stats[0] = 2;
-        loop->runAction(&Nt01Backlight::beginAction, this);
+        IOLog("NT01 Backlight: LP8556 @0x%02x ready (reg0=0x%02x reg1=0x%02x init=%u/4095)\n",
+              NT01_LP8556_ADDR, initBrt, initCtrl, level);
         return true;
     }
 
@@ -364,12 +425,12 @@ public:
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
         if (!dict) return kIOReturnBadArgument;
-        uint32_t goal = 0;
+        uint32_t goal = 0u;
         if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
-            goal = nt01_lp8556_from_nits((int32_t)nits->unsigned32BitValue(), kMaxNits);
+            goal = nt01_lp8556_from_nits(static_cast<int32_t>(nits->unsigned32BitValue()), kMaxNits);
         } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
-            const int32_t req = (int32_t)brt->unsigned32BitValue();
-            goal = req <= 0 ? 0u : nt01_lp8556_clamp((uint32_t)req);
+            const int32_t req = static_cast<int32_t>(brt->unsigned32BitValue());
+            goal = req <= 0 ? 0u : nt01_lp8556_clamp(static_cast<uint32_t>(req));
         } else {
             return kIOReturnSuccess;
         }
@@ -396,7 +457,7 @@ OSDefineMetaClassAndStructors(Nt01Backlight, IOService)
 extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t level) {
     Nt01Backlight *self = __atomic_load_n(&gInstance, __ATOMIC_ACQUIRE);
     if (!self) return kIOReturnUnsupported;
-    self->queueLevel(level <= 0 ? 0u : (uint32_t)level);
+    self->queueLevel(level <= 0 ? 0u : static_cast<uint32_t>(level));
     return kIOReturnSuccess;
 }
 
@@ -411,10 +472,38 @@ extern "C" IOReturn qcom_dsi_backlight_set_nits(int32_t nits_16_16) {
     return kIOReturnSuccess;
 }
 
+extern "C" void sheng_display_standby_notify(bool off) {
+    Nt01Backlight *self = __atomic_load_n(&gInstance, __ATOMIC_ACQUIRE);
+    if (!self) return;
+    const bool prev = __atomic_exchange_n(&gPanelBlanked, off, __ATOMIC_ACQ_REL);
+    if (off == prev) return;
+    if (off) {
+        nt01_backlight_stats[7] = nt01_backlight_stats[7] + 1;
+        (void)lp8556SetHardware(0u);
+    } else {
+        nt01_backlight_stats[9] = nt01_backlight_stats[9] + 1;
+        const uint32_t awake = __atomic_load_n(&gAwakeLevel, __ATOMIC_ACQUIRE);
+        (void)lp8556SetHardware(awake ? awake : NT01_LP8556_MAX_12BIT);
+    }
+}
+
+extern "C" void sheng_display_standby_wait_awake(void) {
+    if (__atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE)) {
+        sheng_display_standby_notify(false);
+    }
+}
+
 extern "C" void nt01_backlight_probe(void) {
-    unsigned enabled = 0;
+    unsigned enabled = 0u;
     if (!PE_parse_boot_argn("backlight", &enabled, sizeof(enabled)) || enabled != 1u || nt01_backlight_stats[0]) {
         return;
+    }
+    if (!gHwLock) {
+        gHwLock = IOLockAlloc();
+        if (!gHwLock) {
+            nt01_backlight_stats[0] = -1;
+            return;
+        }
     }
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {
@@ -426,15 +515,11 @@ extern "C" void nt01_backlight_probe(void) {
         nt01_backlight_stats[0] = -5;
         return;
     }
-    if (!mapWindow(gSe, NT01_I2C3_BASE, 0x4000ULL)) {
-        nt01_backlight_stats[0] = -1;
-        return;
-    }
     nt01_backlight_stats[0] = 1;
     Nt01Backlight *bl = OSTypeAlloc(Nt01Backlight);
     if (!bl || !bl->init() || !bl->attach(IOService::getPlatform()) || !bl->startBacklight()) {
         OSSafeReleaseNULL(bl);
-        nt01_backlight_stats[0] = -3;
+        if (nt01_backlight_stats[0] > 0) nt01_backlight_stats[0] = -3;
         return;
     }
     bl->release();

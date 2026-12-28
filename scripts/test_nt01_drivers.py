@@ -109,6 +109,14 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('fb-gpu=1', board['payload']['kernel_args'])
         self.assertIn('fb-bgra=1', board['payload']['kernel_args'])
         self.assertIn('gpu-preempt=0', board['payload']['kernel_args'])
+        self.assertIn('fb-rotate=1', board['payload']['kernel_args'])
+        self.assertIn('touch=4', board['payload']['kernel_args'])
+        self.assertIn('nt01-touch-pointer=1', board['payload']['kernel_args'])
+        self.assertIn('backlight=1', board['payload']['kernel_args'])
+        self.assertIn('buttons=1', board['payload']['kernel_args'])
+        self.assertIn('usb=2', board['payload']['kernel_args'])
+        self.assertIn('vc-text=1', board['payload']['kernel_args'])
+        self.assertNotIn('exec-log=1', board['payload']['kernel_args'])
         self.assertTrue(board['payload']['runtime']['gpu_addon'])
         self.assertNotIn('-v', board['payload']['kernel_args'])
         self.assertIn('native-source-storage=1', board['payload']['kernel_args'])
@@ -164,15 +172,74 @@ class TestNt01Drivers(unittest.TestCase):
             self.assertIn('CONFIG_XNU_NATIVE_ADRENO=y', cfg_text, f'{cfg} must enable CONFIG_XNU_NATIVE_ADRENO=y')
 
     def test_lp8556_encoding_and_nits_curve(self) -> None:
-        # Mirror Nt01Lp8556.h inline math and verify header defines expected regs.
+        # Mirror Nt01Lp8556.h 8-bit 0x00 + DEVICE_CTRL 0x01 helpers.
         text = (PKG / 'Nt01Lp8556.h').read_text(encoding='utf-8')
-        self.assertIn('NT01_LP8556_REG_BRT_LOW      0x00u', text)
-        self.assertIn('NT01_LP8556_REG_BRT_HIGH     0x01u', text)
-        for level in (0, 1, 255, 256, 2047, 4095, 9999):
-            clamped = min(level, 4095)
-            lsb = clamped & 0xff
-            msb = (clamped >> 8) & 0x0f
-            self.assertEqual((msb << 8) | lsb, clamped)
+        self.assertIn('NT01_LP8556_REG_BRIGHTNESS   0x00u', text)
+        self.assertIn('NT01_LP8556_REG_DEV_CTRL     0x01u', text)
+        self.assertIn('nt01_lp8556_level_to_8bit', text)
+        self.assertIn('nt01_lp8556_dev_ctrl_for_level', text)
+        self.assertNotIn('NT01_LP8556_REG_BRT_HIGH', text)
+
+        def level_to_8bit(level: int) -> int:
+            clamped = min(max(level, 0), 4095)
+            if clamped == 0:
+                return 0
+            v = (clamped * 255 + 2047) // 4095
+            return 1 if v == 0 else min(v, 255)
+
+        def dev_ctrl(saved: int, level: int) -> int:
+            if level == 0:
+                return saved & ~0x01
+            if (saved & 0x04) == 0:
+                return (saved & ~0x07) | 0x07
+            return saved | 0x01
+
+        self.assertEqual(level_to_8bit(0), 0)
+        self.assertEqual(level_to_8bit(1), 1)
+        self.assertEqual(level_to_8bit(4095), 255)
+        self.assertEqual(level_to_8bit(9999), 255)
+        self.assertEqual(dev_ctrl(0x81, 0), 0x80)
+        self.assertEqual(dev_ctrl(0x81, 2048), 0x87)
+        self.assertEqual(dev_ctrl(0x85, 2048), 0x85)
+
+    def test_test16_landscape_and_peripherals_wiring(self) -> None:
+        w, h = 1800, 2880
+        # rot=1 (90 CCW, USB-C right): display (lx,ly)->(w-1-ly, lx), touch (tx,ty)->(ty, w-1-tx)
+        for lx, ly in ((0, 0), (2879, 0), (0, 1799), (2879, 1799), (1234, 567)):
+            px, py = (w - 1) - ly, lx
+            self.assertEqual((py, (w - 1) - px), (lx, ly))
+            # rot=3 (90 CW, USB-C left): display (lx,ly)->(ly, h-1-lx), touch (tx,ty)->(h-1-ty, tx)
+            px3, py3 = ly, (h - 1) - lx
+            self.assertEqual(((h - 1) - py3, px3), (lx, ly))
+
+        touch = (PKG / 'Nt01TouchProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('voteQup1Clocks()', touch)
+        self.assertLess(touch.index('voteQup1Clocks()'), touch.index('mapRegion(NT01_TB_SE_BASE'))
+        self.assertIn('IOHIDResource', touch)
+        self.assertIn('nt01_hid_pen_landscape_descriptor', touch)
+
+        bl = (PKG / 'Nt01Backlight.cpp').read_text(encoding='utf-8')
+        self.assertIn('NT01_GCC_I2CHUB_VOTE0_MASK', bl)
+        self.assertIn('void sheng_display_standby_notify(bool off)', bl)
+        self.assertIn('void sheng_display_standby_wait_awake(void)', bl)
+
+        stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
+        self.assertNotIn('sheng_display_standby_notify(', stubs)
+        self.assertNotIn('sheng_display_standby_wait_awake(', stubs)
+
+        usb = (PKG / 'Nt01UsbProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('usbPowerRails()', usb)
+        self.assertIn('usbClocksAndResets()', usb)
+        self.assertLess(usb.index('usbClocksAndResets()'), usb.index('mapMmio(dwc, kDwc3Base'))
+        self.assertIn('idr2 = smmu.va[0x28u / 4u]', usb)
+
+        hid = (PKG / 'Nt01Hid.c').read_text(encoding='utf-8')
+        self.assertIn('nt01_hid_consumer_descriptor', hid)
+        self.assertIn('nt01_hid_pen_landscape_descriptor', hid)
+
+        builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
+        self.assertIn('def stage_legacy_display_source(', builder)
+        self.assertIn("'staged-legacy-display' / 'NativeLegacyDisplay.cpp'", builder)
 
     def test_aw882xx_addresses_and_impedance_bounds(self) -> None:
         c_text = (PKG / 'Nt01Aw882xx.c').read_text(encoding='utf-8')

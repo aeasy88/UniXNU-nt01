@@ -336,8 +336,12 @@ bool native_legacy_gop_mapping_observed(IOService *object, IOMemoryMap *mapping,
     unsigned phase = 0;
     PE_parse_boot_argn("offline-legacy-phase", &phase, sizeof(phase));
     PE_Video video = {};
+    unsigned rot = 0u;
+    PE_parse_boot_argn("fb-rotate", &rot, sizeof(rot));
+    const bool rotSwapped = (rot == 1u || rot == 3u);
     if (enabled < 1u || enabled > 3u || phase != 4u || unitScaleChosen || PE_current_console(&video) ||
-        video.v_width != width || video.v_height != height || video.v_rotate ||
+        (rotSwapped ? video.v_height : video.v_width) != width ||
+        (rotSwapped ? video.v_width : video.v_height) != height || video.v_rotate ||
         mapping->getPhysicalAddress() != video.v_baseAddr) {
         return false;
     }

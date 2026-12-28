@@ -7,7 +7,11 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "Nt01Hardware.h"
 #include "Nt01Spmi.h"
@@ -199,7 +203,8 @@ bool setup() {
         gPdc.va[(kPdcCfg + 4u * NT01_SPMI_PDC_PIN) / 4u] = (1u << 3u) | 4u;
     } else {
         gPdc.va[(kPdcCfg + 4u * NT01_SPMI_PDC_PIN) / 4u] = 4u;
-        gPdc.va[(kPdcEnableBank + 4u * (NT01_SPMI_PDC_PIN / 32u)) / 4u] |= (1u << (NT01_SPMI_PDC_PIN % 32u));
+        const uint32_t idx = (kPdcEnableBank + 4u * (NT01_SPMI_PDC_PIN / 32u)) / 4u;
+        gPdc.va[idx] = gPdc.va[idx] | (1u << (NT01_SPMI_PDC_PIN % 32u));
     }
     __asm__ volatile("dsb sy" ::: "memory");
     native_buttons_stats[0] = 2;
@@ -225,18 +230,41 @@ void buttonsThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-buttons");
     if (!setup()) { thread_terminate(current_thread()); return; }
     uint32_t seen = gEvents, last = 0u;
+    // macOS loginwindow ignores a power button press shorter than its 350 ms debounce;
+    // hold a brief tap to 420 ms so a short press cleanly triggers macOS power behavior.
+    uint64_t powerHoldUntil = 0ULL, powerHoldDelta = 0ULL;
+    nanoseconds_to_absolutetime(420ULL * NSEC_PER_MSEC, &powerHoldDelta);
     for (;;) {
-        const uint32_t mask = sampleButtons();
+        uint32_t mask = sampleButtons();
+        const bool physicalPower = (mask & kReportPower) != 0u;
+        const uint64_t nowAbs = mach_absolute_time();
+        if ((mask & kReportPower) && !(last & kReportPower)) {
+            powerHoldUntil = nowAbs + powerHoldDelta;
+        } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {
+            mask |= kReportPower;
+        } else if (!(mask & kReportPower) || nowAbs >= powerHoldUntil) {
+            if (!(mask & kReportPower)) powerHoldUntil = 0ULL;
+        }
         if (mask != last) {
+            const uint32_t newlyPressed = mask & ~last;
             last = mask;
             native_buttons_stats[3] = (int32_t)mask;
+            if (newlyPressed) {
+                if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+                    root->requestUserActive(root, "nt01-buttons");
+                }
+            }
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
             if (sink) {
                 sink(gSinkCtx, mask);
                 native_buttons_stats[2] = native_buttons_stats[2] + 1;
             }
         }
-        assert_wait((event_t)&gEvents, THREAD_UNINT);
+        if (powerHoldUntil && (last & kReportPower) && !physicalPower) {
+            assert_wait_deadline((event_t)&gEvents, THREAD_UNINT, powerHoldUntil);
+        } else {
+            assert_wait((event_t)&gEvents, THREAD_UNINT);
+        }
         if (gEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
         else thread_block(THREAD_CONTINUE_NULL);
         seen = gEvents;
