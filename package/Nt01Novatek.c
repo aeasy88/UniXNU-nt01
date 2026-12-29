@@ -315,7 +315,7 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
     for (unsigned attempt = 0u; attempt < 3u; ++attempt) {
         const uint32_t target_buf = (attempt == 1u) ? alt_buf : primary_buf;
         const uint32_t other_buf = (target_buf == primary_buf) ? alt_buf : primary_buf;
-        uint8_t zero = 0u;
+        uint8_t zeros[7] = {0};
         diag->attempt = attempt + 1u;
         diag->event_buf = target_buf;
 
@@ -362,9 +362,9 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
             if (rc != NT01_NVT_OK) { diag->rc = rc; continue; }
         }
 
-        /* Clear only 1 RESET_COMPLETE byte on target_buf (no dual-buffer blind write). */
+        /* Clear all 7 RESET_COMPLETE bytes on target_buf (matching upstream fw_crc_enable). */
         diag->stage = 6u;
-        rc = nt01_nvt_write(chip, target_buf + NT01_NVT_EVENT_RESET_COMP, &zero, 1u);
+        rc = nt01_nvt_write(chip, target_buf + NT01_NVT_EVENT_RESET_COMP, zeros, sizeof(zeros));
         if (rc == NT01_NVT_OK)
             rc = nt01_nvt_write_byte(chip, target_buf + NT01_NVT_EVENT_HOST_CMD, NT01_NVT_HOST_CMD_FW_CRC);
         if (rc != NT01_NVT_OK) { diag->rc = rc; continue; }

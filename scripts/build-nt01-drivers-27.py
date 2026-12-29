@@ -38,6 +38,7 @@ NT01_C_SOURCES = [
     'Nt01GeniSpi.c',
     'Nt01Novatek.c',
     'Nt01Hid.c',
+    'Nt01DiagOverlay.c',
     'Nt01Aw882xx.c',
     'Nt01WcnPower.c',
 ]
@@ -168,7 +169,12 @@ def stage_legacy_display_source(src: Path, dst: Path) -> None:
         require(text.count(old) == 1, f'stage_legacy_display_source anchor mismatch ({label}): count={text.count(old)}')
         text = text.replace(old, new, 1)
 
-    rot_helpers = '''// NT01 landscape rotation helpers (fb-rotate=1: 90 CCW / USB-C right; fb-rotate=3: 90 CW / USB-C left).
+    rot_helpers = '''extern "C" {
+extern volatile uint32_t nt01_diag_overlay_enabled;
+void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
+                              uint32_t physW, uint32_t physH, unsigned rot);
+}
+// NT01 landscape rotation helpers (fb-rotate=1: 90 CCW / USB-C right; fb-rotate=3: 90 CW / USB-C left).
 static inline unsigned nt01FbRotate() {
     unsigned rot=0;PE_parse_boot_argn("fb-rotate",&rot,sizeof(rot));
     return (rot==1u || rot==3u)?rot:0u;
@@ -216,6 +222,7 @@ static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t d
             }
         }
     }
+    if(nt01_diag_overlay_enabled)nt01_diag_overlay_render(dst,dstLength,dstStride,physW,physH,rot);
     return true;
 }
 static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
@@ -264,6 +271,7 @@ static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t d
             }
         }
     }
+    if(nt01_diag_overlay_enabled)nt01_diag_overlay_render(dst,dstLength,dstStride,physW,physH,rot);
     return true;
 }
 static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
@@ -302,6 +310,7 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
             *reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*py+uint64_t(px)*4ull)=pxVal;
         }
     }
+    if(nt01_diag_overlay_enabled)nt01_diag_overlay_render(dst,dstLength,dstStride,physW,physH,rot);
     return 1;
 }
 #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
@@ -1002,6 +1011,7 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         PACKAGE / 'Nt01GeniSpi.h',
         PACKAGE / 'Nt01Novatek.h',
         PACKAGE / 'Nt01Hid.h',
+        PACKAGE / 'Nt01DiagOverlay.h',
         hid_abi_path,
         xhci_abi_path,
         *[PACKAGE / n for n in (NT01_C_SOURCES + NT01_CPP_SOURCES + NT01_LATE_CPP_SOURCES)],

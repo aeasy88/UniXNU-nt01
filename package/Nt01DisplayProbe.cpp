@@ -6,7 +6,9 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOUserClient.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -48,8 +50,18 @@ extern "C" void nt01_battery_probe(void);
 extern "C" void nt01_audio_probe(void);
 extern "C" void nt01_buttons_probe(void);
 extern "C" void nt01_backlight_probe(void);
+extern "C" {
+extern volatile uint32_t native_legacy_panel_off;
+extern volatile uint32_t nt01_diag_overlay_enabled;
+bool nt01_backlight_is_blanked(void);
+void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
+                              uint32_t physW, uint32_t physH, unsigned rot);
+volatile uint32_t nt01_display_sleep_state;
+volatile uint32_t nt01_display_sleep_reqs;
+}
 
 namespace {
+IOLock *gDisplaySleepLock;
 IOService *pendingLegacyDisplay;
 IOService *activeGOPPresenter;
 IOService *activeGOPNub;
@@ -405,6 +417,7 @@ void native_legacy_display_probe(void) {
 }
 
 void native_legacy_display_late_probe(void) {
+    if (!gDisplaySleepLock) gDisplaySleepLock = IOLockAlloc();
     // Anchor built-in boot args object so the archive linker overrides XNU's weak empty default.
     (void)nt01_builtin_boot_args_anchor();
     // Install clean PSCI shutdown/restart + SDAM fastboot sysctl and keep Gunyah watchdog alive.
@@ -549,6 +562,47 @@ void native_legacy_display_late_probe(void) {
     native_legacy_released = 1u;
     native_legacy_stage = 8u;
     native_legacy_display_checkpoint();
+}
+
+bool nt01_display_is_asleep(void) {
+    return (__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) ||
+           nt01_backlight_is_blanked() ||
+           (__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_ACQUIRE) != 0u);
+}
+
+void nt01_display_sleep_request(bool sleep) {
+    if (!gDisplaySleepLock) return;
+    IOLockLock(gDisplaySleepLock);
+    IOService *display = activeLegacyDisplay;
+    if (display) {
+        (void)display->changePowerStateToPriv(sleep ? 0UL : 1UL);
+        __atomic_store_n(&nt01_display_sleep_state, sleep ? 1u : 0u, __ATOMIC_RELEASE);
+        nt01_display_sleep_reqs = nt01_display_sleep_reqs + 1u;
+    }
+    IOLockUnlock(gDisplaySleepLock);
+    if (!sleep) {
+        if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+            root->requestUserActive(display ? display : IOService::getPlatform(), "nt01-power-wake");
+        }
+    }
+}
+
+void nt01_diag_overlay_refresh_static(void) {
+    if (!__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) ||
+        !native_legacy_gop_virtual || !native_legacy_gop_bytes ||
+        nt01_display_is_asleep()) {
+        return;
+    }
+    PE_Video video = {};
+    if (PE_current_console(&video) || !video.v_width || !video.v_height || !video.v_rowBytes) return;
+    unsigned rot = 0u;
+    PE_parse_boot_argn("fb-rotate", &rot, sizeof(rot));
+    if (rot != 1u && rot != 3u) rot = 0u;
+    nt01_diag_overlay_render(reinterpret_cast<volatile void *>(native_legacy_gop_virtual),
+                             native_legacy_gop_bytes, video.v_rowBytes,
+                             static_cast<uint32_t>(video.v_width),
+                             static_cast<uint32_t>(video.v_height), rot);
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 void sheng_wait_display_ready(uint32_t timeout_ms) {

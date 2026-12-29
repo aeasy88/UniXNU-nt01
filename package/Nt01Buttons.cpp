@@ -9,10 +9,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
-#include <IOKit/pwr_mgt/RootDomain.h>
-#include <kern/clock.h>
 #include <kern/thread.h>
-#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "Nt01Hardware.h"
 #include "Nt01Spmi.h"
@@ -20,6 +17,11 @@
 extern "C" {
 volatile int32_t native_buttons_stats[10];
 volatile uint32_t nt01_gpio_keys_state[2];
+bool nt01_display_is_asleep(void);
+void nt01_display_sleep_request(bool sleep);
+extern volatile uint32_t nt01_diag_overlay_enabled;
+void nt01_diag_overlay_toggle(void);
+void nt01_diag_overlay_refresh_static(void);
 }
 
 namespace {
@@ -135,36 +137,61 @@ void buttonsThread(void *, wait_result_t) {
         thread_terminate(current_thread());
         return;
     }
-    uint32_t last = 0u;
-    // macOS loginwindow ignores a power button press shorter than its 350 ms debounce;
-    // hold a brief tap to 420 ms so a short press cleanly triggers macOS power behavior.
-    uint64_t powerHoldUntil = 0ULL, powerHoldDelta = 0ULL;
-    nanoseconds_to_absolutetime(420ULL * NSEC_PER_MSEC, &powerHoldDelta);
+    uint32_t lastMask = 0u;
+    uint32_t lastVolMask = 0u;
+    int prevPwr = -1;
+    bool pwrArmed = false;
+    unsigned comboTicks = 0u;
+    bool comboFired = false;
     for (;;) {
-        uint32_t mask = sampleButtons();
+        const uint32_t mask = sampleButtons();
         native_buttons_stats[1] = native_buttons_stats[1] + 1;
-        const uint64_t nowAbs = mach_absolute_time();
-        if ((mask & kReportPower) && !(last & kReportPower)) {
-            powerHoldUntil = nowAbs + powerHoldDelta;
-        } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {
-            mask |= kReportPower;
-        } else if (!(mask & kReportPower) || nowAbs >= powerHoldUntil) {
-            if (!(mask & kReportPower)) powerHoldUntil = 0ULL;
+        const int pwrDown = ((mask & kReportPower) != 0u) ? 1 : 0;
+        if (prevPwr == pwrDown) {
+            if (!pwrDown) {
+                pwrArmed = true;
+            } else if (pwrArmed && !(mask & (kReportVolUp | kReportVolDown))) {
+                pwrArmed = false;
+                native_buttons_stats[6] = native_buttons_stats[6] + 1;
+                nt01_display_sleep_request(!nt01_display_is_asleep());
+            }
         }
-        if (mask != last) {
-            const uint32_t newlyPressed = mask & ~last;
-            last = mask;
-            native_buttons_stats[3] = static_cast<int32_t>(mask);
-            if (newlyPressed) {
-                if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
-                    root->requestUserActive(root, "nt01-buttons");
+        prevPwr = pwrDown;
+
+        const bool bothVol = (mask & (kReportVolUp | kReportVolDown)) == (kReportVolUp | kReportVolDown) &&
+                             !(mask & kReportPower);
+        if (bothVol) {
+            if (comboTicks < 18u) comboTicks++;
+            if (comboTicks == 18u && !comboFired) {
+                comboFired = true;
+                nt01_diag_overlay_toggle();
+                if (__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) != 0u) {
+                    nt01_diag_overlay_refresh_static();
                 }
             }
+        } else if (!(mask & (kReportVolUp | kReportVolDown))) {
+            comboTicks = 0u;
+            comboFired = false;
+        }
+
+        if (mask != lastMask) {
+            lastMask = mask;
+            native_buttons_stats[3] = static_cast<int32_t>(mask);
+        }
+
+        const uint32_t volMask = bothVol ? 0u : (mask & (kReportVolUp | kReportVolDown));
+        if (volMask != lastVolMask) {
+            lastVolMask = volMask;
             void (*sink)(void *, uint32_t) = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
             if (sink) {
-                sink(gSinkCtx, mask);
+                sink(gSinkCtx, volMask);
                 native_buttons_stats[2] = native_buttons_stats[2] + 1;
             }
+        }
+
+        if ((static_cast<uint32_t>(native_buttons_stats[1]) % 5u) == 0u &&
+            __atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) != 0u) {
+            nt01_diag_overlay_refresh_static();
         }
         IOSleep(50);
     }

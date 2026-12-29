@@ -493,10 +493,19 @@ extern "C" void sheng_display_standby_notify(bool off) {
     }
 }
 
-extern "C" void sheng_display_standby_wait_awake(void) {
+extern "C" bool sheng_display_standby_mmio_ready(void) {
+    return !__atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE);
+}
+
+extern "C" bool sheng_display_standby_wait_awake(void) {
     if (__atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE)) {
         sheng_display_standby_notify(false);
     }
+    return !__atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE);
+}
+
+extern "C" bool nt01_backlight_is_blanked(void) {
+    return __atomic_load_n(&gPanelBlanked, __ATOMIC_ACQUIRE);
 }
 
 static void backlightWorker(void *, wait_result_t) {
