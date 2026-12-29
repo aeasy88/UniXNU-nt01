@@ -410,6 +410,12 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
     return diag->rc ? diag->rc : NT01_NVT_ERR_TIMEOUT;
 }
 
+int nt01_nvt_read_reset_state(struct nt01_nvt_chip *chip, uint8_t *out_state) {
+    if (!chip || !out_state) return NT01_NVT_ERR_PARAM;
+    *out_state = 0u;
+    return nt01_nvt_read(chip, chip->event_buf + NT01_NVT_EVENT_RESET_COMP, out_state, 1u);
+}
+
 int nt01_nvt_set_pen_support(struct nt01_nvt_chip *chip, int enable) {
     if (!chip || !chip->bus) return NT01_NVT_ERR_PARAM;
     uint8_t cmd[2] = {NT01_NVT_HOST_CMD_PEN, enable ? 0x01u : 0x00u};
@@ -425,37 +431,73 @@ int nt01_nvt_set_pen_support(struct nt01_nvt_chip *chip, int enable) {
     return NT01_NVT_ERR_TIMEOUT;
 }
 
-int nt01_nvt_decode_points(const uint8_t *report, size_t bytes,
-                           unsigned width, unsigned height,
-                           struct nt01_nvt_point *points, size_t capacity) {
+int nt01_nvt_decode_points_ex(const uint8_t *report, size_t bytes,
+                              unsigned abs_x_max, unsigned abs_y_max, uint8_t proto,
+                              struct nt01_nvt_point *points, size_t capacity) {
     const size_t stride = 6u;
-    if (!report || !points || !width || !height || bytes < stride * NT01_NVT_MAX_CONTACTS)
+    if (!report || !points || !abs_x_max || !abs_y_max || bytes < stride * NT01_NVT_MAX_CONTACTS)
         return NT01_NVT_ERR_PARAM;
     unsigned recovery = 0u, watchdog = 0u;
     for (size_t i = 0u; i < stride; ++i) {
         recovery += (report[i] == 0x77u);
         watchdog += (report[i] == 0xFDu || report[i] == 0xFEu);
     }
-    if (recovery == stride || watchdog == stride) return NT01_NVT_ERR_FRAME;
+    if (watchdog == stride) return NT01_NVT_ERR_FRAME;
+    if (recovery == stride) return NT01_NVT_ERR_IDLE;
 
+    const size_t idle_check = bytes < 65u ? bytes : 65u;
+    unsigned all_ff = 1u;
+    for (size_t i = 0u; i < idle_check; ++i) {
+        if (report[i] != 0xFFu) { all_ff = 0u; break; }
+    }
+    if (all_ff) return NT01_NVT_ERR_IDLE;
+
+    const int high_res = (proto == 0xF1u || abs_x_max > 4095u || abs_y_max > 4095u);
     unsigned seen = 0u;
     size_t count = 0u;
     for (size_t i = 0u; i < NT01_NVT_MAX_CONTACTS && count < capacity; ++i) {
         const uint8_t *slot = report + i * stride;
         const unsigned id = slot[0] >> 3;
         const unsigned state = slot[0] & 7u;
-        const unsigned x = ((unsigned)slot[1] * 256u + slot[2]) / 10u;
-        const unsigned y = ((unsigned)slot[3] * 256u + slot[4]) / 10u;
         if (id == 0u || id > NT01_NVT_MAX_CONTACTS || (state != 1u && state != 2u) ||
-            x >= width || y >= height || (seen & (1u << id)))
+            (seen & (1u << id))) {
             continue;
+        }
+        unsigned x = 0u, y = 0u;
+        if (high_res) {
+            x = ((unsigned)slot[1] << 8) | slot[2];
+            y = ((unsigned)slot[3] << 8) | slot[4];
+        } else {
+            x = ((unsigned)slot[1] << 4) | (slot[3] >> 4);
+            y = ((unsigned)slot[2] << 4) | (slot[3] & 0x0Fu);
+        }
+        if (x > abs_x_max || y > abs_y_max) continue;
         seen |= (1u << id);
         points[count].id = (uint8_t)id;
+        points[count].area = slot[5];
         points[count].x = (uint16_t)x;
         points[count].y = (uint16_t)y;
         count++;
     }
     return (int)count;
+}
+
+int nt01_nvt_decode_points(const uint8_t *report, size_t bytes,
+                           unsigned width, unsigned height,
+                           struct nt01_nvt_point *points, size_t capacity) {
+    if (!width || !height) return NT01_NVT_ERR_PARAM;
+    const unsigned abs_x = width <= 4095u ? width * 10u : width;
+    const unsigned abs_y = height <= 4095u ? height * 10u : height;
+    int count = nt01_nvt_decode_points_ex(report, bytes, abs_x, abs_y, 0xF1u, points, capacity);
+    if (count > 0 && width <= 4095u && height <= 4095u) {
+        for (int i = 0; i < count; ++i) {
+            points[i].x = (uint16_t)(points[i].x / 10u);
+            points[i].y = (uint16_t)(points[i].y / 10u);
+            if (points[i].x >= width) points[i].x = (uint16_t)(width - 1u);
+            if (points[i].y >= height) points[i].y = (uint16_t)(height - 1u);
+        }
+    }
+    return count;
 }
 
 int nt01_nvt_decode_pen(const uint8_t *report, size_t bytes, struct nt01_nvt_pen *out) {

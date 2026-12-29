@@ -27,27 +27,54 @@ const uint8_t nt01_hid_consumer_descriptor[] = {
     0xC0u,
 };
 
-/* 10-finger Touch Screen (0x0D/0x04), Report ID 3, 62 bytes:
- * Touch Valid (0x47) MUST be 1 on both active (0x03) and tip-up (0x02) reports,
- * otherwise WindowServer / IOHIDEventDriver classifies the finger as palm. */
-#define NT01_FINGER_DESC                                                        \
-    0x09u, 0x22u, 0xA1u, 0x02u,                                                 \
-      0x09u, 0x42u, 0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x01u, 0x81u, 0x02u, \
-      0x09u, 0x47u, 0x81u, 0x02u,                                               \
-      0x75u, 0x06u, 0x95u, 0x01u, 0x81u, 0x03u,                                 \
+/* 10-finger Direct Touch Screen (0x0D/0x04), Report ID 3, 84 bytes (matching macOS 27.3 Direct Touch):
+ * Each finger collection is 8 bytes: TipSwitch/Confidence/InRange (3b) + pad (5b) + Contact ID (8b) +
+ * X (16b, 0.1 mm physical) + Y (16b, 0.1 mm physical) + Width/Height (2x8b, 0.1 mm physical),
+ * followed by Contact Count (8b, 0..10) + Relative Scan Time (16b, 100 us units).
+ * Active contacts emit flags=0x07 (TipSwitch|Confidence|InRange); tip-up emits 0x02 (Confidence only). */
+#define NT01_FINGER_DESC(x_lo, x_hi, px_lo, px_hi, y_lo, y_hi, py_lo, py_hi)                  \
+    0x05u, 0x0Du, 0x09u, 0x22u, 0xA1u, 0x02u,                                                 \
+      0x09u, 0x42u, 0x09u, 0x47u, 0x09u, 0x32u,                                               \
+      0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x03u, 0x81u, 0x02u,                   \
+      0x75u, 0x05u, 0x95u, 0x01u, 0x81u, 0x03u,                                               \
       0x09u, 0x51u, 0x75u, 0x08u, 0x95u, 0x01u, 0x15u, 0x00u, 0x26u, 0xFFu, 0x00u, 0x81u, 0x02u, \
-      0x05u, 0x01u, 0x09u, 0x30u, 0x15u, 0x00u, 0x26u, 0xFFu, 0x7Fu, 0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u, \
-      0x09u, 0x31u, 0x81u, 0x02u,                                               \
-      0x05u, 0x0Du,                                                             \
+      0x05u, 0x01u, 0x55u, 0x0Eu, 0x65u, 0x11u,                                               \
+      0x09u, 0x30u, 0x15u, 0x00u, 0x26u, (x_lo), (x_hi), 0x35u, 0x00u, 0x46u, (px_lo), (px_hi), \
+      0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u,                                               \
+      0x09u, 0x31u, 0x26u, (y_lo), (y_hi), 0x46u, (py_lo), (py_hi), 0x81u, 0x02u,             \
+      0x05u, 0x0Du, 0x09u, 0x48u, 0x09u, 0x49u,                                               \
+      0x15u, 0x00u, 0x26u, 0xFFu, 0x00u, 0x35u, 0x00u, 0x46u, 0xFFu, 0x00u,                   \
+      0x75u, 0x08u, 0x95u, 0x02u, 0x81u, 0x02u,                                               \
+      0x55u, 0x00u, 0x65u, 0x00u, 0x35u, 0x00u, 0x45u, 0x00u,                                 \
     0xC0u
+
+#define NT01_TOUCH_TAIL                                                                       \
+    0x05u, 0x0Du,                                                                             \
+    0x09u, 0x54u, 0x15u, 0x00u, 0x25u, 0x0Au, 0x75u, 0x08u, 0x95u, 0x01u, 0x81u, 0x02u,       \
+    0x09u, 0x56u, 0x66u, 0x01u, 0x10u, 0x55u, 0x0Cu,                                          \
+    0x15u, 0x00u, 0x27u, 0xFFu, 0xFFu, 0x00u, 0x00u, 0x75u, 0x10u, 0x95u, 0x01u, 0x81u, 0x02u, \
+    0x55u, 0x00u, 0x65u, 0x00u,                                                               \
+    0xC0u
+
+#define NT01_FINGER_PORTRAIT \
+    NT01_FINGER_DESC(0x4Fu, 0x46u, 0xC8u, 0x05u, 0x7Fu, 0x70u, 0x42u, 0x09u) /* 17999x28799, 148.0x237.0 mm */
+#define NT01_FINGER_LANDSCAPE \
+    NT01_FINGER_DESC(0x7Fu, 0x70u, 0x42u, 0x09u, 0x4Fu, 0x46u, 0xC8u, 0x05u) /* 28799x17999, 237.0x148.0 mm */
 
 const uint8_t nt01_hid_touch_descriptor[] = {
     0x05u, 0x0Du, 0x09u, 0x04u, 0xA1u, 0x01u,
     0x85u, NT01_HID_TOUCH_REPORT_ID,
-    NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC,
-    NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC, NT01_FINGER_DESC,
-    0x09u, 0x54u, 0x75u, 0x08u, 0x95u, 0x01u, 0x15u, 0x00u, 0x26u, 0xFFu, 0x00u, 0x81u, 0x02u,
-    0xC0u,
+    NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT,
+    NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT,
+    NT01_TOUCH_TAIL
+};
+
+const uint8_t nt01_hid_touch_landscape_descriptor[] = {
+    0x05u, 0x0Du, 0x09u, 0x04u, 0xA1u, 0x01u,
+    0x85u, NT01_HID_TOUCH_REPORT_ID,
+    NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE,
+    NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE, NT01_FINGER_LANDSCAPE,
+    NT01_TOUCH_TAIL
 };
 
 /* Active Stylus Digitizer (0x0D/0x02 -> 0x20), Report ID 4, 10 bytes (portrait):
@@ -100,20 +127,22 @@ const uint8_t nt01_hid_pen_landscape_descriptor[] = {
     0xC0u, 0xC0u,
 };
 
-/* Absolute desktop pointer (0x01/0x02, 5 bytes, no Report ID). */
+/* Absolute desktop pointer (0x01/0x02), Report ID 1, 6 bytes. */
 const uint8_t nt01_hid_pointer_descriptor[] = {
     0x05u, 0x01u, 0x09u, 0x02u, 0xA1u, 0x01u,
+    0x85u, NT01_HID_POINTER_REPORT_ID,
     0x09u, 0x01u, 0xA1u, 0x00u,
     0x05u, 0x09u, 0x09u, 0x01u,
     0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x01u, 0x81u, 0x02u,
     0x75u, 0x07u, 0x95u, 0x01u, 0x81u, 0x03u,
     0x05u, 0x01u, 0x09u, 0x30u, 0x09u, 0x31u,
-    0x26u, 0xFFu, 0x7Fu, 0x75u, 0x10u, 0x95u, 0x02u, 0x81u, 0x02u,
+    0x15u, 0x00u, 0x26u, 0xFFu, 0x7Fu, 0x75u, 0x10u, 0x95u, 0x02u, 0x81u, 0x02u,
     0xC0u, 0xC0u,
 };
 
 const unsigned nt01_hid_consumer_descriptor_bytes = (unsigned)sizeof(nt01_hid_consumer_descriptor);
 const unsigned nt01_hid_touch_descriptor_bytes = (unsigned)sizeof(nt01_hid_touch_descriptor);
+const unsigned nt01_hid_touch_landscape_descriptor_bytes = (unsigned)sizeof(nt01_hid_touch_landscape_descriptor);
 const unsigned nt01_hid_pen_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_descriptor);
 const unsigned nt01_hid_pen_landscape_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_landscape_descriptor);
 const unsigned nt01_hid_pointer_descriptor_bytes = (unsigned)sizeof(nt01_hid_pointer_descriptor);
@@ -143,7 +172,7 @@ unsigned nt01_hid_consumer_report(uint32_t mask, uint8_t *report, size_t bytes) 
 }
 
 unsigned nt01_hid_touch_report(const struct nt01_hid_contact *contacts, unsigned count,
-                               uint8_t *report, size_t bytes) {
+                               uint16_t scan_time, uint8_t *report, size_t bytes) {
     if (!report || bytes < NT01_HID_TOUCH_BYTES || count > NT01_HID_TOUCH_MAX_CONTACTS) return 0u;
     if (count != 0u && !contacts) return 0u;
     memset(report, 0, bytes);
@@ -152,19 +181,23 @@ unsigned nt01_hid_touch_report(const struct nt01_hid_contact *contacts, unsigned
     for (unsigned i = 0u; i < NT01_HID_TOUCH_MAX_CONTACTS; ++i) {
         const struct nt01_hid_contact *c = (i < count) ? &contacts[i] : NULL;
         if (!c || (c->id == 0u && !c->active)) {
-            put_bits(&w, 0u, 48u);
+            put_bits(&w, 0u, 64u);
             continue;
         }
-        const uint16_t x = c->x > NT01_HID_TOUCH_NORM_MAX ? NT01_HID_TOUCH_NORM_MAX : c->x;
-        const uint16_t y = c->y > NT01_HID_TOUCH_NORM_MAX ? NT01_HID_TOUCH_NORM_MAX : c->y;
-        const uint32_t flags = c->active ? 0x03u : 0x02u; /* TipSwitch | TouchValid */
-        put_bits(&w, flags, 2u);
-        put_bits(&w, 0u, 6u);
+        const uint16_t x = c->x > NT01_HID_TOUCH_MAX_Y_PORTRAIT ? NT01_HID_TOUCH_MAX_Y_PORTRAIT : c->x;
+        const uint16_t y = c->y > NT01_HID_TOUCH_MAX_Y_PORTRAIT ? NT01_HID_TOUCH_MAX_Y_PORTRAIT : c->y;
+        const uint8_t width = c->width ? c->width : 80u;
+        const uint32_t flags = c->active ? 0x07u : 0x02u; /* TipSwitch|Confidence|InRange vs tip-up */
+        put_bits(&w, flags, 3u);
+        put_bits(&w, 0u, 5u);
         put_bits(&w, c->id, 8u);
         put_bits(&w, x, 16u);
         put_bits(&w, y, 16u);
+        put_bits(&w, width, 8u);
+        put_bits(&w, width, 8u);
     }
     put_bits(&w, count, 8u);
+    put_bits(&w, scan_time, 16u);
     if (w.overflow || w.bit != NT01_HID_TOUCH_PAYLOAD_BYTES * 8u) return 0u;
     return NT01_HID_TOUCH_BYTES;
 }
@@ -204,11 +237,12 @@ unsigned nt01_hid_pointer_report(int down, uint16_t x, uint16_t y,
     if (!report || bytes < NT01_HID_POINTER_BYTES) return 0u;
     if (x > NT01_HID_POINTER_MAX) x = NT01_HID_POINTER_MAX;
     if (y > NT01_HID_POINTER_MAX) y = NT01_HID_POINTER_MAX;
-    report[0] = down ? 1u : 0u;
-    report[1] = (uint8_t)(x & 0xFFu);
-    report[2] = (uint8_t)(x >> 8);
-    report[3] = (uint8_t)(y & 0xFFu);
-    report[4] = (uint8_t)(y >> 8);
+    report[0] = NT01_HID_POINTER_REPORT_ID;
+    report[1] = down ? 1u : 0u;
+    report[2] = (uint8_t)(x & 0xFFu);
+    report[3] = (uint8_t)(x >> 8);
+    report[4] = (uint8_t)(y & 0xFFu);
+    report[5] = (uint8_t)(y >> 8);
     return NT01_HID_POINTER_BYTES;
 }
 

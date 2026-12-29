@@ -56,6 +56,7 @@
 #define NT01_NVT_ERR_PARAM          (-22)
 #define NT01_NVT_ERR_BUS            (-5)
 #define NT01_NVT_ERR_CHIP           (-19)
+#define NT01_NVT_ERR_IDLE           (-11)
 #define NT01_NVT_ERR_FRAME          (-8)
 #define NT01_NVT_ERR_TIMEOUT        (-110)
 #define NT01_NVT_ERR_FW             (-42)
@@ -109,6 +110,7 @@ struct nt01_nvt_dl_diag {
 
 struct nt01_nvt_point {
     uint8_t id;
+    uint8_t area;
     uint16_t x;
     uint16_t y;
 };
@@ -136,9 +138,13 @@ int nt01_nvt_bootloader_reset(struct nt01_nvt_chip *chip);
 int nt01_nvt_identify(struct nt01_nvt_chip *chip, int reset_first);
 int nt01_nvt_read_fw_info(struct nt01_nvt_chip *chip, uint32_t event_buf,
                           struct nt01_nvt_fw_info *info);
+int nt01_nvt_read_reset_state(struct nt01_nvt_chip *chip, uint8_t *out_state);
 int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
                                size_t bytes, struct nt01_nvt_dl_diag *diag);
 int nt01_nvt_set_pen_support(struct nt01_nvt_chip *chip, int enable);
+int nt01_nvt_decode_points_ex(const uint8_t *report, size_t bytes,
+                              unsigned abs_x_max, unsigned abs_y_max, uint8_t proto,
+                              struct nt01_nvt_point *points, size_t capacity);
 int nt01_nvt_decode_points(const uint8_t *report, size_t bytes,
                            unsigned width, unsigned height,
                            struct nt01_nvt_point *points, size_t capacity);

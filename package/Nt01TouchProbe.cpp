@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Full native macOS 27.3 (26C5035r, arm64e) Novatek NT36532 Cascade Touch + Active Stylus +
-// Absolute Pointer + Consumer Control (Power/Volume) HID driver for NT01 (SM8650).
+// Absolute Pointer (opt-in) + Consumer Control (Power/Volume) HID driver for NT01 (SM8650).
 //
 // Boot argument `touch`:
 //   0      disabled (Consumer Control HID still starts if buttons=1)
-//   1      clock-gated read-only GENI SPI0 (0x00a90000) & TLMM GPIO 162 snapshot
+//   1      clock-gated read-only GENI SPI0 (0x00a90000) & TLMM GPIO 161/162 snapshot
 //   2      SPI bring-up + optional firmware download + point-report telemetry (no HID)
-//   3, 4   full native macOS 27.3 touch + stylus + pointer + buttons HID devices attached to
-//          IOHIDResource with displayUUID / kUSBContainerID matching NativeLegacyDisplay::containerID().
+//   3, 4   full native macOS 27.3 Direct Touch + stylus + buttons HID devices attached to
+//          IOHIDResource with displayUUID / kUSBContainerID matching NativeLegacyDisplay::IOMFBUUID.
+//          Absolute mouse emulation is opt-in via `nt01-touch-pointer=1` (off by default).
 //
 // Coordinates automatically follow `fb-rotate` (0=portrait, 1=90 CCW USB-C right, 3=90 CW USB-C left).
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
-#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -25,6 +26,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
 #include <mach/mach_time.h>
@@ -88,6 +90,16 @@ struct Region {
     uintptr_t va;
 };
 
+struct HidDeviceSlot {
+    IOService *dev;
+    IOWorkLoop *loop;
+    uint64_t *vtable;
+    const char *transport;
+    const char *product;
+    uint32_t pid;
+    bool ready;
+};
+
 bool mapRegion(uint64_t pa, uint64_t size, Region &out, bool writable = true) {
     IODeviceMemory *mem = IODeviceMemory::withRange(pa, size);
     out.keep = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache | (writable ? 0 : kIOMapReadOnly)) : nullptr;
@@ -139,28 +151,25 @@ Region gGccVote;
 Region gGccWrapCbcr;
 Region gGccSeCbcr;
 Region gSpiPins;
+Region gResetPin;
 Region gIrqPin;
 TouchBuffers *gBuf;
 bool gUseGpioSpi;
+bool gFastSpiEvents;
+bool gIrqEdgeCapture;
 unsigned gFbRotate;
+unsigned gFwAbsX = NT01_TOUCH_ABS_X_MAX;
+unsigned gFwAbsY = NT01_TOUCH_ABS_Y_MAX;
+uint8_t gFwProto = 0xF1u;
 struct nt01_geni_spi gGeni;
 struct nt01_nvt_bus gNvtBus;
 struct nt01_nvt_chip gChip;
 
 IOService *gHidResource;
-IOService *gTouchDevice;
-IOService *gPenDevice;
-IOService *gPointerDevice;
-IOService *gConsumerDevice;
-IOBufferMemoryDescriptor *gTouchReport;
-IOBufferMemoryDescriptor *gPenReport;
-IOBufferMemoryDescriptor *gPointerReport;
-IOBufferMemoryDescriptor *gConsumerReport;
-IOLock *gConsumerLock;
-bool gTouchVtableReady;
-bool gPenVtableReady;
-bool gPointerVtableReady;
-bool gConsumerVtableReady;
+HidDeviceSlot gTouchSlot;
+HidDeviceSlot gPenSlot;
+HidDeviceSlot gPointerSlot;
+HidDeviceSlot gConsumerSlot;
 bool gHidMetaAttempted;
 const OSMetaClass *gHidMetaClass;
 volatile uint64_t gLastWakeMs;
@@ -179,6 +188,15 @@ public:
 };
 
 alignas(Nt01HidMetaClass) unsigned char gHidMetaStorage[sizeof(Nt01HidMetaClass)];
+
+HidDeviceSlot *slotForDevice(const void *self) {
+    if (!self) return nullptr;
+    if (self == gTouchSlot.dev) return &gTouchSlot;
+    if (self == gPenSlot.dev) return &gPenSlot;
+    if (self == gPointerSlot.dev) return &gPointerSlot;
+    if (self == gConsumerSlot.dev) return &gConsumerSlot;
+    return nullptr;
+}
 
 void tickleUserActivity(IOService *source) {
     uint64_t ns = 0;
@@ -265,14 +283,49 @@ void setupPinsGpio(void) {
     IOLog("NT01 Touch: switched pins 48..51 -> GPIO SPI mode 0\n");
 }
 
+void pulseResetPin(void) {
+    if (!gResetPin.va) return;
+    const uint32_t ctl = mmioRd32(gResetPin, 0u);
+    const uint32_t io = mmioRd32(gResetPin, 4u);
+    if (ctl == UINT32_MAX || io == UINT32_MAX) return;
+    // Drive GPIO 161 (touch reset) low 10 ms -> high 30 ms at 8 mA, matching SM8650 pmx_ts_active.
+    mmioWr32(gResetPin, 4u, 0u);
+    const uint32_t outCfg = (ctl & ~(3u | (0xfu << 2) | (7u << 6))) | (3u << 6) | (1u << 9);
+    mmioWr32(gResetPin, 0u, outCfg);
+    IOSleep(10);
+    mmioWr32(gResetPin, 4u, 2u);
+    IOSleep(30);
+    IOLog("NT01 Touch: pulsed reset gpio%u (prev ctl=0x%x io=0x%x -> now 0x%x/0x%x)\n",
+          NT01_TB_GPIO_RESET, ctl, io, mmioRd32(gResetPin, 0u), mmioRd32(gResetPin, 4u));
+}
+
 void setupIrqPin(void) {
     if (!gIrqPin.va) return;
-    // Input, pull-up (bits 1:0 = 3), 2mA drive.
-    mmioWr32(gIrqPin, 0u, 3u);
+    const uint32_t ctl = mmioRd32(gIrqPin, 0u);
+    if (ctl == UINT32_MAX) return;
+    // Input, no-bias, 8 mA (pull-down can pin active-low IRQ low; pull-up fights open-drain pulse).
+    const uint32_t inCfg = (ctl & ~(3u | (0xfu << 2) | (7u << 6) | (1u << 9))) | (3u << 6);
+    mmioWr32(gIrqPin, 0u, inCfg);
+
+    // Enable TLMM both-edge RAW_STATUS latch (bit 4=1, bits 3:2=3) with GIC forwarding OFF (bit 0=0)
+    // so short pulses are never missed between polls and cannot cause an IRQ storm.
+    const uint32_t intr = mmioRd32(gIrqPin, 8u);
+    const uint32_t latch = (intr & ~0x0fu) | 0x1eu;
+    mmioWr32(gIrqPin, 8u, latch);
+    gIrqEdgeCapture = ((mmioRd32(gIrqPin, 8u) & 0x1fu) == 0x1eu);
+    if (gIrqEdgeCapture) {
+        mmioWr32(gIrqPin, 12u, 0u);
+    } else {
+        mmioWr32(gIrqPin, 8u, intr);
+    }
+    IOLog("NT01 Touch: irq gpio%u cfg 0x%x->0x%x edge_latch=%u\n",
+          NT01_TB_GPIO_IRQ, ctl, inCfg, gIrqEdgeCapture ? 1u : 0u);
 }
 
 int gpioSpiXfer(const uint8_t *tx, uint8_t *rx, size_t len) {
     if (!gSpiPins.va || !tx || len == 0u) return -1;
+    // Non-bulk identity/command/info transfers use 1 us half-period (~500 kHz) for reliability.
+    const bool bulk = gFastSpiEvents || (!rx && len > 255u);
     gpioSpiPin(3u, false);
     IODelay(1);
     for (size_t n = 0; n < len; ++n) {
@@ -280,9 +333,11 @@ int gpioSpiXfer(const uint8_t *tx, uint8_t *rx, size_t len) {
         const uint8_t outByte = tx[n];
         for (unsigned bit = 0; bit < 8u; ++bit) {
             gpioSpiPin(1u, (outByte & (0x80u >> bit)) != 0u);
-            gpioSpiHalfPeriod();
+            if (bulk) gpioSpiHalfPeriod();
+            else IODelay(1);
             gpioSpiPin(2u, true);
-            gpioSpiHalfPeriod();
+            if (bulk) gpioSpiHalfPeriod();
+            else IODelay(1);
             if (rx) inByte = static_cast<uint8_t>((static_cast<unsigned>(inByte) << 1u) | (mmioRd32(gSpiPins, 4u) & 1u));
             gpioSpiPin(2u, false);
         }
@@ -308,9 +363,27 @@ void nvtBusDelayMs(void *, unsigned ms) {
     IOSleep(ms);
 }
 
-// ---- Display container UUID (matches NativeLegacyDisplay::containerID) ----
+// ---- Display container UUID (prefers live NativeLegacyDisplay IOMFBUUID) ----
 
 void computeDisplayContainerUuid(char out[37]) {
+    if (OSDictionary *matching = IOService::serviceMatching("NativeLegacyDisplay")) {
+        if (IOService *display = IOService::waitForMatchingService(matching, 100000000ULL)) {
+            if (OSObject *prop = display->copyProperty("IOMFBUUID")) {
+                if (OSString *str = OSDynamicCast(OSString, prop)) {
+                    if (str->getLength() == 36) {
+                        memcpy(out, str->getCStringNoCopy(), 37);
+                        prop->release();
+                        display->release();
+                        matching->release();
+                        return;
+                    }
+                }
+                prop->release();
+            }
+            display->release();
+        }
+        matching->release();
+    }
     uint64_t seed = 0;
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
         OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"));
@@ -376,37 +449,55 @@ uintptr_t kernelSlide(void) {
 
 const OSMetaClass *hidGetMetaClass(const void *) { return gHidMetaClass; }
 
+IOWorkLoop *hidGetWorkLoop(const void *self) {
+    const HidDeviceSlot *slot = slotForDevice(self);
+    return slot ? slot->loop : nullptr;
+}
+
+OSString *hidNewTransportString(const void *self) {
+    const HidDeviceSlot *slot = slotForDevice(self);
+    return OSString::withCString((slot && slot->transport) ? slot->transport : "SPI");
+}
+
+OSString *hidNewProductString(const void *self) {
+    const HidDeviceSlot *slot = slotForDevice(self);
+    return OSString::withCString((slot && slot->product) ? slot->product : "NT01 HID");
+}
+
 OSNumber *hidNewVendorId(const void *) {
     return OSNumber::withNumber(kHidVendorId, 32);
 }
 
 OSNumber *hidNewProductId(const void *self) {
-    uint32_t pid = 0x0001u;
-    if (self == gPenDevice) pid = 0x0002u;
-    else if (self == gPointerDevice) pid = 0x0003u;
-    else if (self == gConsumerDevice) pid = 0x0004u;
-    return OSNumber::withNumber(pid, 32);
+    const HidDeviceSlot *slot = slotForDevice(self);
+    return OSNumber::withNumber(slot ? slot->pid : 0x0001u, 32);
 }
 
 IOReturn hidNewReportDescriptor(const void *self, IOMemoryDescriptor **out) {
     if (!out) return kIOReturnBadArgument;
     const uint8_t *desc = nullptr;
     unsigned len = 0u;
-    if (self == gTouchDevice) {
-        desc = nt01_hid_touch_descriptor;
-        len = nt01_hid_touch_descriptor_bytes;
-    } else if (self == gPenDevice) {
-        if (gFbRotate == 1u || gFbRotate == 3u) {
+    const bool landscape = (gFbRotate == 1u || gFbRotate == 3u);
+    if (self == gTouchSlot.dev) {
+        if (landscape) {
+            desc = nt01_hid_touch_landscape_descriptor;
+            len = nt01_hid_touch_landscape_descriptor_bytes;
+        } else {
+            desc = nt01_hid_touch_descriptor;
+            len = nt01_hid_touch_descriptor_bytes;
+        }
+    } else if (self == gPenSlot.dev) {
+        if (landscape) {
             desc = nt01_hid_pen_landscape_descriptor;
             len = nt01_hid_pen_landscape_descriptor_bytes;
         } else {
             desc = nt01_hid_pen_descriptor;
             len = nt01_hid_pen_descriptor_bytes;
         }
-    } else if (self == gPointerDevice) {
+    } else if (self == gPointerSlot.dev) {
         desc = nt01_hid_pointer_descriptor;
         len = nt01_hid_pointer_descriptor_bytes;
-    } else if (self == gConsumerDevice) {
+    } else if (self == gConsumerSlot.dev) {
         desc = nt01_hid_consumer_descriptor;
         len = nt01_hid_consumer_descriptor_bytes;
     } else {
@@ -423,7 +514,7 @@ void installOverride(uint64_t *table, unsigned slot, void *fn) {
         ptrauth_blend_discriminator(&table[slot], nt01_hid_slot_diversity[slot])));
 }
 
-bool adoptVtable(IOService *device, uint64_t *table, HidKind kind) {
+bool adoptVtable(IOService *device, uint64_t *table, HidDeviceSlot &slot) {
     void *live = ptrauth_auth_data(
         *reinterpret_cast<void **>(device), ptrauth_key_cxx_vtable_pointer,
         ptrauth_blend_discriminator(device, kMetaClassBaseDiv));
@@ -445,33 +536,47 @@ bool adoptVtable(IOService *device, uint64_t *table, HidKind kind) {
             ptrauth_blend_discriminator(&table[i], div)));
     }
     installOverride(table, NT01_HID_SLOT_GET_META_CLASS, reinterpret_cast<void *>(&hidGetMetaClass));
-    installOverride(table, NT01_HID_SLOT_NEW_REPORT_DESC, reinterpret_cast<void *>(&hidNewReportDescriptor));
+    installOverride(table, NT01_HID_SLOT_GET_WORK_LOOP, reinterpret_cast<void *>(&hidGetWorkLoop));
+    installOverride(table, NT01_HID_SLOT_NEW_TRANSPORT, reinterpret_cast<void *>(&hidNewTransportString));
+    installOverride(table, NT01_HID_SLOT_NEW_PRODUCT, reinterpret_cast<void *>(&hidNewProductString));
     installOverride(table, NT01_HID_SLOT_NEW_VENDOR_ID, reinterpret_cast<void *>(&hidNewVendorId));
     installOverride(table, NT01_HID_SLOT_NEW_PRODUCT_ID, reinterpret_cast<void *>(&hidNewProductId));
+    installOverride(table, NT01_HID_SLOT_NEW_REPORT_DESC, reinterpret_cast<void *>(&hidNewReportDescriptor));
     *reinterpret_cast<void **>(device) = ptrauth_sign_unauthenticated(
         table, ptrauth_key_cxx_vtable_pointer,
         ptrauth_blend_discriminator(device, kMetaClassBaseDiv));
-    if (kind == kHidTouch) gTouchVtableReady = true;
-    else if (kind == kHidPen) gPenVtableReady = true;
-    else if (kind == kHidPointer) gPointerVtableReady = true;
-    else gConsumerVtableReady = true;
+    slot.vtable = table;
+    slot.ready = true;
     return true;
 }
 
 typedef IOReturn (*HidHandleReportFn)(IOService *, IOMemoryDescriptor *, uint32_t, uint32_t);
 
-IOReturn submitReport(IOService *device, uint64_t *table, IOBufferMemoryDescriptor *buf,
-                      const uint8_t *bytes, unsigned len) {
-    if (!device || !table || !buf || !bytes || len == 0u) return kIOReturnBadArgument;
-    buf->setLength(len);
-    if (buf->writeBytes(0, bytes, len) != len) return kIOReturnNoSpace;
-    const unsigned slot = NT01_HID_SLOT_HANDLE_REPORT;
+struct SubmitReportCtx {
+    HidDeviceSlot *slot;
+    IOBufferMemoryDescriptor *buf;
+};
+
+IOReturn submitReportAction(OSObject *, void *arg0, void *, void *, void *) {
+    SubmitReportCtx *ctx = static_cast<SubmitReportCtx *>(arg0);
+    if (!ctx || !ctx->slot || !ctx->slot->dev || !ctx->slot->vtable || !ctx->buf) return kIOReturnBadArgument;
+    const unsigned vslot = NT01_HID_SLOT_HANDLE_REPORT;
     void *fn = ptrauth_auth_and_resign(
-        reinterpret_cast<void *>(table[slot]), ptrauth_key_function_pointer,
-        ptrauth_blend_discriminator(&table[slot], nt01_hid_slot_diversity[slot]),
+        reinterpret_cast<void *>(ctx->slot->vtable[vslot]), ptrauth_key_function_pointer,
+        ptrauth_blend_discriminator(&ctx->slot->vtable[vslot], nt01_hid_slot_diversity[vslot]),
         ptrauth_key_function_pointer, 0);
     if (!fn) return kIOReturnNotPermitted;
-    return reinterpret_cast<HidHandleReportFn>(fn)(device, buf, 0u, 0u);
+    return reinterpret_cast<HidHandleReportFn>(fn)(ctx->slot->dev, ctx->buf, 0u, 0u);
+}
+
+IOReturn submitReport(HidDeviceSlot &slot, const uint8_t *bytes, unsigned len) {
+    if (!slot.dev || !slot.loop || !slot.vtable || !slot.ready || !bytes || len == 0u) return kIOReturnBadArgument;
+    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(bytes, len, kIODirectionNone);
+    if (!buf) return kIOReturnNoMemory;
+    SubmitReportCtx ctx = {&slot, buf};
+    const IOReturn rc = slot.loop->runAction(&submitReportAction, nullptr, &ctx);
+    buf->release();
+    return rc;
 }
 
 const OSMetaClass *ensureHidMetaClass(void) {
@@ -493,14 +598,18 @@ const OSMetaClass *ensureHidMetaClass(void) {
     return meta;
 }
 
-IOService *createAndStartHidDevice(const char *product, const char *transport,
-                                   unsigned page, unsigned usage,
-                                   unsigned pid, uint64_t *table, HidKind kind,
-                                   IOService **slotOut) {
+bool createAndStartHidDevice(HidDeviceSlot &slot, const char *product, const char *transport,
+                             unsigned page, unsigned usage, unsigned pid,
+                             uint64_t *table, HidKind kind) {
     const OSMetaClass *meta = ensureHidMetaClass();
-    if (!meta || !gHidResource) return nullptr;
+    if (!meta || !gHidResource) return false;
+    IOWorkLoop *loop = IOWorkLoop::workLoop();
+    if (!loop) return false;
     auto *obj = static_cast<Nt01HidObj *>(OSObject::operator new(sizeof(Nt01HidObj)));
-    if (!obj) return nullptr;
+    if (!obj) {
+        loop->release();
+        return false;
+    }
     memset(obj, 0, sizeof(Nt01HidObj));
     const uintptr_t c2Addr = NT01_HID_C2_VA + kernelSlide();
     using C2Fn = void (*)(void *, const OSMetaClass *);
@@ -509,9 +618,23 @@ IOService *createAndStartHidDevice(const char *product, const char *transport,
     c2(obj, meta);
     const_cast<OSMetaClass *>(meta)->instanceConstructed();
     auto *dev = reinterpret_cast<IOService *>(obj);
-    if (!adoptVtable(dev, table, kind) || !dev->init()) {
+
+    slot.dev = dev;
+    slot.loop = loop;
+    slot.vtable = nullptr;
+    slot.transport = transport;
+    slot.product = product;
+    slot.pid = pid;
+    slot.ready = false;
+
+    if (!adoptVtable(dev, table, slot) || !dev->init()) {
+        slot.dev = nullptr;
+        slot.loop = nullptr;
+        slot.vtable = nullptr;
+        slot.ready = false;
+        loop->release();
         dev->release();
-        return nullptr;
+        return false;
     }
     dev->setProperty("Product", product);
     dev->setProperty("VendorID", kHidVendorId, 32);
@@ -536,57 +659,54 @@ IOService *createAndStartHidDevice(const char *product, const char *transport,
         }
     }
     if (!dev->attach(gHidResource)) {
+        slot.dev = nullptr;
+        slot.loop = nullptr;
+        slot.vtable = nullptr;
+        slot.ready = false;
+        loop->release();
         dev->release();
-        return nullptr;
+        return false;
     }
-    // Publish slot pointer BEFORE start() so hidNewReportDescriptor() matches `self`.
-    if (slotOut) *slotOut = dev;
     if (!dev->start(gHidResource)) {
-        if (slotOut) *slotOut = nullptr;
         IOLog("NT01 HID: %s start failed\n", product);
         dev->detach(gHidResource);
+        slot.dev = nullptr;
+        slot.loop = nullptr;
+        slot.vtable = nullptr;
+        slot.ready = false;
+        loop->release();
         dev->release();
-        return nullptr;
+        return false;
     }
     dev->registerService();
     IOLog("NT01 HID: %s registered on %s\n", product, gHidResource->getName());
-    return dev;
+    return true;
 }
 
 void buttonsHidSink(void *, uint32_t mask) {
-    if (!gConsumerLock || !gConsumerDevice || !gConsumerVtableReady || !gConsumerReport || !gBuf) return;
+    if (!gConsumerSlot.ready || !gBuf) return;
     uint8_t pkt[NT01_HID_CONSUMER_BYTES] = {};
     if (nt01_hid_consumer_report(mask, pkt, sizeof(pkt)) != sizeof(pkt)) return;
-    IOLockLock(gConsumerLock);
-    (void)submitReport(gConsumerDevice, gBuf->consumerVtable, gConsumerReport, pkt, sizeof(pkt));
-    IOLockUnlock(gConsumerLock);
+    (void)submitReport(gConsumerSlot, pkt, sizeof(pkt));
 }
 
 void startConsumerHidIfNeeded(void) {
     unsigned btns = 0u;
     if (!PE_parse_boot_argn("buttons", &btns, sizeof(btns)) || btns != 1u) return;
-    if (gConsumerDevice) return;
+    if (gConsumerSlot.dev) return;
     if (!gBuf) {
         gBuf = static_cast<TouchBuffers *>(IOMallocZero(sizeof(TouchBuffers)));
         if (!gBuf) return;
-    }
-    if (!gConsumerLock) {
-        gConsumerLock = IOLockAlloc();
-        if (!gConsumerLock) return;
     }
     if (nt01_hid_report_bits(nt01_hid_consumer_descriptor, nt01_hid_consumer_descriptor_bytes,
                              NT01_HID_CONSUMER_REPORT_ID) != NT01_HID_CONSUMER_PAYLOAD_BYTES * 8u) {
         return;
     }
     if (!ensureHidFamily() || !acquireHidProvider()) return;
-    gConsumerDevice = createAndStartHidDevice(
-        "NT01 Buttons", "SPMI", 0x0Cu, 0x01u, 0x0004u, gBuf->consumerVtable, kHidConsumer, &gConsumerDevice);
-    if (gConsumerDevice) {
-        gConsumerReport = IOBufferMemoryDescriptor::withCapacity(NT01_HID_CONSUMER_BYTES, kIODirectionNone);
-        if (gConsumerReport) {
-            native_buttons_set_sink(&buttonsHidSink, nullptr);
-            IOLog("NT01 HID: buttons Consumer Control sink attached\n");
-        }
+    if (createAndStartHidDevice(gConsumerSlot, "NT01 Buttons", "SPMI",
+                                0x0Cu, 0x01u, 0x0004u, gBuf->consumerVtable, kHidConsumer)) {
+        native_buttons_set_sink(&buttonsHidSink, nullptr);
+        IOLog("NT01 HID: buttons Consumer Control sink attached\n");
     }
 }
 
@@ -597,7 +717,7 @@ void buttonsOnlyHidWorker(void *, wait_result_t) {
     thread_terminate(current_thread());
 }
 
-// ---- Contact tracking (prevents stuck fingers on lift) ----
+// ---- Contact tracking & scaling ----
 
 uint16_t normCoord(unsigned v, unsigned maxPx) {
     if (maxPx <= 1u) return 0u;
@@ -605,19 +725,37 @@ uint16_t normCoord(unsigned v, unsigned maxPx) {
     return static_cast<uint16_t>((static_cast<uint64_t>(v) * NT01_HID_TOUCH_NORM_MAX) / (maxPx - 1u));
 }
 
+void scaleToBoardAbs(unsigned rawX, unsigned rawY, unsigned *outX, unsigned *outY) {
+    const unsigned sx = (gFwAbsX && gFwAbsX != NT01_TOUCH_ABS_X_MAX)
+                            ? static_cast<unsigned>((static_cast<uint64_t>(rawX) * NT01_TOUCH_ABS_X_MAX) / gFwAbsX)
+                            : rawX;
+    const unsigned sy = (gFwAbsY && gFwAbsY != NT01_TOUCH_ABS_Y_MAX)
+                            ? static_cast<unsigned>((static_cast<uint64_t>(rawY) * NT01_TOUCH_ABS_Y_MAX) / gFwAbsY)
+                            : rawY;
+    if (outX) *outX = sx >= NT01_TOUCH_ABS_X_MAX ? NT01_TOUCH_ABS_X_MAX - 1u : sx;
+    if (outY) *outY = sy >= NT01_TOUCH_ABS_Y_MAX ? NT01_TOUCH_ABS_Y_MAX - 1u : sy;
+}
+
+uint8_t contactWidthFromArea(uint8_t area) {
+    unsigned d = area ? static_cast<unsigned>(area) * 10u : 80u;
+    if (d < 40u) d = 40u;
+    if (d > 250u) d = 250u;
+    return static_cast<uint8_t>(d);
+}
+
 void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
                        struct nt01_hid_contact prev[NT01_HID_TOUCH_MAX_CONTACTS],
                        unsigned &prevCount, uint8_t lastReport[NT01_HID_TOUCH_BYTES],
                        bool &sentAny) {
-    // Update shared mailbox for diagnostics (rotated into logical display coords).
     const uint32_t seq = native_touch_seq;
     native_touch_seq = seq | 1u;
     __asm__ volatile("dmb ish" ::: "memory");
     const unsigned n = (count < 0) ? 0u : (count > static_cast<int>(NT01_TB_MAX_SLOTS) ? NT01_TB_MAX_SLOTS : static_cast<unsigned>(count));
     native_touch_count = n;
     for (unsigned i = 0; i < n; ++i) {
-        unsigned lx = 0u, ly = 0u, lw = NT01_PANEL_WIDTH, lh = NT01_PANEL_HEIGHT;
-        nt01_rotate_point(gFbRotate, pts[i].x, pts[i].y, NT01_PANEL_WIDTH, NT01_PANEL_HEIGHT, &lx, &ly, &lw, &lh);
+        unsigned sx = 0u, sy = 0u, lx = 0u, ly = 0u, lw = NT01_TOUCH_ABS_X_MAX, lh = NT01_TOUCH_ABS_Y_MAX;
+        scaleToBoardAbs(pts[i].x, pts[i].y, &sx, &sy);
+        nt01_rotate_point(gFbRotate, sx, sy, NT01_TOUCH_ABS_X_MAX, NT01_TOUCH_ABS_Y_MAX, &lx, &ly, &lw, &lh);
         native_touch_ids[i] = pts[i].id;
         native_touch_xs[i] = static_cast<int>(lx);
         native_touch_ys[i] = static_cast<int>(ly);
@@ -629,14 +767,14 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
     __asm__ volatile("dmb ish" ::: "memory");
     native_touch_seq = (seq | 1u) + 1u;
 
-    if (!gTouchDevice || !gTouchVtableReady || !gTouchReport) return;
+    if (!gTouchSlot.ready) return;
 
     struct nt01_hid_contact out[NT01_HID_TOUCH_MAX_CONTACTS];
     unsigned outCount = 0u;
     struct nt01_hid_contact cur[NT01_HID_TOUCH_MAX_CONTACTS];
     unsigned curCount = 0u;
 
-    // 1. Emit explicit tip-up (TouchValid=1, TipSwitch=0) for vanished IDs.
+    // 1. Emit explicit tip-up (Confidence=1, TipSwitch=0, InRange=0) for vanished IDs.
     for (unsigned j = 0; j < prevCount && outCount < NT01_HID_TOUCH_MAX_CONTACTS; ++j) {
         bool kept = false;
         for (unsigned i = 0; i < n && !kept; ++i) kept = (pts[i].id == prev[j].id);
@@ -646,26 +784,33 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
             outCount++;
         }
     }
-    // 2. Emit active contacts (TouchValid=1, TipSwitch=1).
+    // 2. Emit active contacts (TipSwitch=1, Confidence=1, InRange=1).
     for (unsigned i = 0; i < n && curCount < NT01_HID_TOUCH_MAX_CONTACTS; ++i) {
-        unsigned lx = 0u, ly = 0u, lw = NT01_PANEL_WIDTH, lh = NT01_PANEL_HEIGHT;
-        nt01_rotate_point(gFbRotate, pts[i].x, pts[i].y, NT01_PANEL_WIDTH, NT01_PANEL_HEIGHT, &lx, &ly, &lw, &lh);
+        unsigned sx = 0u, sy = 0u, lx = 0u, ly = 0u, lw = NT01_TOUCH_ABS_X_MAX, lh = NT01_TOUCH_ABS_Y_MAX;
+        scaleToBoardAbs(pts[i].x, pts[i].y, &sx, &sy);
+        nt01_rotate_point(gFbRotate, sx, sy, NT01_TOUCH_ABS_X_MAX, NT01_TOUCH_ABS_Y_MAX, &lx, &ly, &lw, &lh);
         cur[curCount].id = pts[i].id;
         cur[curCount].active = 1u;
-        cur[curCount].x = normCoord(lx, lw);
-        cur[curCount].y = normCoord(ly, lh);
+        cur[curCount].width = contactWidthFromArea(pts[i].area);
+        cur[curCount].x = static_cast<uint16_t>(lx);
+        cur[curCount].y = static_cast<uint16_t>(ly);
         if (outCount < NT01_HID_TOUCH_MAX_CONTACTS) out[outCount++] = cur[curCount];
         curCount++;
     }
 
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint16_t scanTime = static_cast<uint16_t>((ns / 100000ULL) & 0xffffu);
+
     uint8_t report[NT01_HID_TOUCH_BYTES];
-    if (nt01_hid_touch_report(out, outCount, report, sizeof(report)) != sizeof(report)) return;
-    if (sentAny && memcmp(report, lastReport, sizeof(report)) == 0) {
+    if (nt01_hid_touch_report(out, outCount, scanTime, report, sizeof(report)) != sizeof(report)) return;
+    // Compare contact payload only (bytes 1..81) so unchanged empty states don't spam WindowServer.
+    if (sentAny && memcmp(report + 1u, lastReport + 1u, NT01_HID_TOUCH_MAX_CONTACTS * 8u + 1u) == 0) {
         prevCount = curCount;
         memcpy(prev, cur, curCount * sizeof(cur[0]));
         return;
     }
-    if (submitReport(gTouchDevice, gBuf->touchVtable, gTouchReport, report, sizeof(report)) == kIOReturnSuccess) {
+    if (submitReport(gTouchSlot, report, sizeof(report)) == kIOReturnSuccess) {
         memcpy(lastReport, report, sizeof(report));
         sentAny = true;
         prevCount = curCount;
@@ -674,24 +819,22 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
     }
 }
 
-// Diagnostic line printed from the poll loop and, when nt01-diag-hold is set, from
-// validateSwap() while the text console is still owned, once per second.
 void nt01TouchDiagLog(const char *tag) {
     const uint32_t irq = gIrqPin.va ? (mmioRd32(gIrqPin, 4u) & 1u) : 0xffffffffu;
-    IOLog("NT01 TOUCH DIAG %s: step=%u req=%u done=%u err=%d frames=%u valid=%u contacts=%u hid=%u loop=%u readerr=%u irqskip=%u irq=0x%x cnt=%u seq=%u last=%d,%d dev=%d%d%d vt=%d%d%d rpt=%d%d%d fw=0x%x spi=%u regs=%x,%x\n",
+    IOLog("NT01 TOUCH DIAG %s: step=%u req=%u done=%u err=%d frames=%u valid=%u contacts=%u hid=%u loop=%u readerr=%u irqskip=%u irq=0x%x edge=%u cnt=%u seq=%u last=%d,%d dev=%d%d%d vt=%d%d%d fw=0x%x proto=0x%x abs=%ux%u spi=%u regs=%x,%x\n",
           tag,
           static_cast<unsigned>(native_touch_step), static_cast<unsigned>(native_touch_stage_req),
           static_cast<unsigned>(native_touch_stage_done), static_cast<int>(native_touch_error),
           static_cast<unsigned>(native_touch_frames), static_cast<unsigned>(native_touch_valid),
           static_cast<unsigned>(native_touch_contacts), static_cast<unsigned>(native_touch_hid_reports),
           static_cast<unsigned>(native_touch_loop_count), static_cast<unsigned>(native_touch_read_err),
-          static_cast<unsigned>(native_touch_irq_skip), irq,
+          static_cast<unsigned>(native_touch_irq_skip), irq, gIrqEdgeCapture ? 1u : 0u,
           static_cast<unsigned>(native_touch_count), static_cast<unsigned>(native_touch_seq),
           static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y),
-          gTouchDevice ? 1 : 0, gPenDevice ? 1 : 0, gPointerDevice ? 1 : 0,
-          gTouchVtableReady ? 1 : 0, gPenVtableReady ? 1 : 0, gPointerVtableReady ? 1 : 0,
-          gTouchReport ? 1 : 0, gPenReport ? 1 : 0, gPointerReport ? 1 : 0,
-          static_cast<unsigned>(nt01_touch_fw_ver), static_cast<unsigned>(nt01_touch_spi_mode),
+          gTouchSlot.dev ? 1 : 0, gPenSlot.dev ? 1 : 0, gPointerSlot.dev ? 1 : 0,
+          gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
+          static_cast<unsigned>(nt01_touch_fw_ver), static_cast<unsigned>(gFwProto),
+          gFwAbsX, gFwAbsY, static_cast<unsigned>(nt01_touch_spi_mode),
           static_cast<unsigned>(nt01_touch_regs[0]), static_cast<unsigned>(nt01_touch_regs[1]));
 }
 
@@ -705,6 +848,7 @@ bool ensureRunningFirmware(bool allowDownload) {
         running = true;
     }
     if (!running && allowDownload && nt01_novatek_fw_size >= NT01_TOUCH_FW_SIZE) {
+        gFastSpiEvents = false;
         struct nt01_nvt_dl_diag diag = {};
         const int rc = nt01_nvt_download_firmware(&gChip, nt01_novatek_fw, nt01_novatek_fw_size, &diag);
         IOLog("NT01 Touch: fw download rc=%d attempt=%u stage=%u parts=%u casc2=%d buf=0x%06x rst=%02x %02x crc=%02x\n",
@@ -720,14 +864,41 @@ bool ensureRunningFirmware(bool allowDownload) {
     }
     if (running) {
         nt01_touch_fw_ver = info.fw_ver;
-        IOLog("NT01 Touch: fw active buf=0x%06x ver=0x%02x grid=%ux%u abs=%ux%u pid=0x%04x\n",
-              gChip.event_buf, info.fw_ver, info.x_num, info.y_num,
-              info.abs_x_max, info.abs_y_max, info.pid);
+        if (info.abs_x_max > 0u && info.abs_y_max > 0u) {
+            gFwAbsX = info.abs_x_max;
+            gFwAbsY = info.abs_y_max;
+        }
+        if (info.proto != 0u) gFwProto = info.proto;
         (void)nt01_nvt_set_pen_support(&gChip, 1);
+        uint8_t state = 0u;
+        for (unsigned i = 0u; i < 16u; ++i) {
+            if (nt01_nvt_read_reset_state(&gChip, &state) != NT01_NVT_OK) break;
+            if (state >= NT01_NVT_RESET_STATE_INIT && state <= NT01_NVT_RESET_STATE_MAX) break;
+            IOSleep(20);
+        }
+        gFastSpiEvents = true;
+        IOLog("NT01 Touch: fw active buf=0x%06x ver=0x%02x proto=0x%02x state=0x%02x grid=%ux%u abs=%ux%u pid=0x%04x\n",
+              gChip.event_buf, info.fw_ver, gFwProto, state, info.x_num, info.y_num,
+              gFwAbsX, gFwAbsY, info.pid);
     } else if (nt01_novatek_fw_size == 0u) {
         IOLog("NT01 Touch: no running fw and novatek_ts_fw.bin not embedded yet\n");
     }
     return running;
+}
+
+bool identifyController(void) {
+    if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
+    if (!gUseGpioSpi) {
+        (void)nt01_geni_setup(&gGeni, 3u, 0u);
+        if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
+        setupPinsGpio();
+        if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
+    }
+    if (nt01_nvt_identify(&gChip, 1) == NT01_NVT_OK) return true;
+    // Hardware reset via GPIO 161 (pmx_ts_active) if controller remained held in reset or wedged.
+    pulseResetPin();
+    if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
+    return nt01_nvt_identify(&gChip, 1) == NT01_NVT_OK;
 }
 
 void touchWorker(void *, wait_result_t) {
@@ -746,9 +917,12 @@ void touchWorker(void *, wait_result_t) {
         !mapRegion(NT01_GCC_BASE + 0x18000ULL, 0x1000ULL, gGccSeCbcr, false) ||
         !mapRegion(NT01_TB_TLMM_BASE + NT01_TOUCH_SPI_PIN_MISO * kTlmmGpioStride,
                    4u * kTlmmGpioStride, gSpiPins, true) ||
+        !mapRegion(NT01_TB_TLMM_BASE + NT01_TB_GPIO_RESET * kTlmmGpioStride,
+                   kTlmmGpioStride, gResetPin, true) ||
         !mapRegion(NT01_TB_TLMM_BASE + NT01_TB_GPIO_IRQ * kTlmmGpioStride,
                    kTlmmGpioStride, gIrqPin, true)) {
         unmapRegion(gIrqPin);
+        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -762,6 +936,7 @@ void touchWorker(void *, wait_result_t) {
     // CRITICAL: vote & verify all 5 SM8650 QUP1 SE4 clocks BEFORE touching 0x00a90000 / 0x00ac0000!
     if (!voteQup1Clocks()) {
         unmapRegion(gIrqPin);
+        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -777,6 +952,7 @@ void touchWorker(void *, wait_result_t) {
         unmapRegion(gWrap);
         unmapRegion(gSe);
         unmapRegion(gIrqPin);
+        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -792,14 +968,16 @@ void touchWorker(void *, wait_result_t) {
     nt01_touch_regs[2] = mmioRd32(gIrqPin, 0u);
     nt01_touch_regs[3] = mmioRd32(gIrqPin, 4u);
     native_touch_stage_done = 1u;
-    IOLog("NT01 Touch: stage1 fw=0x%x clk=0x%x gpio%u=0x%x/0x%x rot=%u max=%uHz fw_blob=%zu\n",
-          nt01_touch_regs[0], nt01_touch_regs[1], NT01_TB_GPIO_IRQ,
-          nt01_touch_regs[2], nt01_touch_regs[3], gFbRotate, NT01_TB_SPI_MAX_HZ,
-          nt01_novatek_fw_size);
+    IOLog("NT01 Touch: stage1 fw=0x%x clk=0x%x rst%u=0x%x/0x%x irq%u=0x%x/0x%x rot=%u max=%uHz fw_blob=%zu\n",
+          nt01_touch_regs[0], nt01_touch_regs[1],
+          NT01_TB_GPIO_RESET, mmioRd32(gResetPin, 0u), mmioRd32(gResetPin, 4u),
+          NT01_TB_GPIO_IRQ, nt01_touch_regs[2], nt01_touch_regs[3],
+          gFbRotate, NT01_TB_SPI_MAX_HZ, nt01_novatek_fw_size);
     if (req == 1u) {
         unmapRegion(gWrap);
         unmapRegion(gSe);
         unmapRegion(gIrqPin);
+        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -818,17 +996,18 @@ void touchWorker(void *, wait_result_t) {
     }
 
     setupIrqPin();
-    setupPinsGeni();
 
     memset(&gGeni, 0, sizeof(gGeni));
     gGeni.io = {geniRead, geniWrite, geniReadWrap, geniDelayUs, nullptr};
     gGeni.poll_only = 1;
     gGeni.poll_limit = 200000u;
 
+    // Probe GENI FIFO fuse BEFORE remuxing pins away from GPIO mode.
     int geniRc = nt01_geni_read_info(&gGeni, 1);
     if (geniRc == NT01_GENI_OK && !gGeni.info.fifo_disabled) {
         geniRc = nt01_geni_init(&gGeni);
         if (geniRc == NT01_GENI_OK) {
+            setupPinsGeni();
             (void)nt01_geni_setup(&gGeni, 0u, 0u);
             geniRc = nt01_geni_set_clock(&gGeni, NT01_TB_SPI_MAX_HZ, 19200000u, 0u);
         }
@@ -842,22 +1021,11 @@ void touchWorker(void *, wait_result_t) {
     gNvtBus = {nvtBusXfer, nvtBusDelayMs, nullptr};
     nt01_nvt_chip_init(&gChip, &gNvtBus, gBuf->scratch, sizeof(gBuf->scratch), gBuf->rx, sizeof(gBuf->rx));
 
-    bool identified = (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK);
-    if (!identified && !gUseGpioSpi) {
-        (void)nt01_geni_setup(&gGeni, 3u, 0u);
-        identified = (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK);
-    }
-    if (!identified && !gUseGpioSpi) {
-        setupPinsGpio();
-        identified = (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK);
-    }
-    if (!identified) {
-        identified = (nt01_nvt_identify(&gChip, 1) == NT01_NVT_OK);
-    }
-    if (!identified) {
+    if (!identifyController()) {
         native_touch_error = -19;
         IOLog("NT01 Touch: NT36532 not responding (id=%02x %02x %02x %02x %02x %02x)\n",
               gChip.id[0], gChip.id[1], gChip.id[2], gChip.id[3], gChip.id[4], gChip.id[5]);
+        nt01TouchDiagLog("no-chip");
         thread_terminate(current_thread());
         return;
     }
@@ -873,42 +1041,34 @@ void touchWorker(void *, wait_result_t) {
     native_touch_stage_done = 3u;
 
     if (req >= 3u) {
-        const uint8_t *penDesc = (gFbRotate == 1u || gFbRotate == 3u)
-                                     ? nt01_hid_pen_landscape_descriptor : nt01_hid_pen_descriptor;
-        const unsigned penDescLen = (gFbRotate == 1u || gFbRotate == 3u)
-                                        ? nt01_hid_pen_landscape_descriptor_bytes : nt01_hid_pen_descriptor_bytes;
-        const unsigned touchBits = nt01_hid_report_bits(
-            nt01_hid_touch_descriptor, nt01_hid_touch_descriptor_bytes, NT01_HID_TOUCH_REPORT_ID);
+        const bool landscape = (gFbRotate == 1u || gFbRotate == 3u);
+        const uint8_t *touchDesc = landscape ? nt01_hid_touch_landscape_descriptor : nt01_hid_touch_descriptor;
+        const unsigned touchDescLen = landscape ? nt01_hid_touch_landscape_descriptor_bytes : nt01_hid_touch_descriptor_bytes;
+        const uint8_t *penDesc = landscape ? nt01_hid_pen_landscape_descriptor : nt01_hid_pen_descriptor;
+        const unsigned penDescLen = landscape ? nt01_hid_pen_landscape_descriptor_bytes : nt01_hid_pen_descriptor_bytes;
+        const unsigned touchBits = nt01_hid_report_bits(touchDesc, touchDescLen, NT01_HID_TOUCH_REPORT_ID);
         const unsigned penBits = nt01_hid_report_bits(penDesc, penDescLen, NT01_HID_PEN_REPORT_ID);
+        const unsigned ptrBits = nt01_hid_report_bits(
+            nt01_hid_pointer_descriptor, nt01_hid_pointer_descriptor_bytes, NT01_HID_POINTER_REPORT_ID);
         if (touchBits != NT01_HID_TOUCH_PAYLOAD_BYTES * 8u ||
-            penBits != NT01_HID_PEN_PAYLOAD_BYTES * 8u) {
-            IOLog("NT01 Touch: HID descriptor bit mismatch touch=%u pen=%u\n", touchBits, penBits);
+            penBits != NT01_HID_PEN_PAYLOAD_BYTES * 8u ||
+            ptrBits != NT01_HID_POINTER_PAYLOAD_BYTES * 8u) {
+            IOLog("NT01 Touch: HID descriptor bit mismatch touch=%u pen=%u ptr=%u\n",
+                  touchBits, penBits, ptrBits);
             native_touch_error = -22;
             thread_terminate(current_thread());
             return;
         }
         if (ensureHidFamily() && acquireHidProvider()) {
-            gTouchDevice = createAndStartHidDevice(
-                "NT01 Touchscreen", "SPI", 0x0Du, 0x04u, 0x0001u, gBuf->touchVtable, kHidTouch, &gTouchDevice);
-            if (gTouchDevice) {
-                gTouchReport = IOBufferMemoryDescriptor::withCapacity(
-                    NT01_HID_TOUCH_BYTES, kIODirectionNone);
-            }
-            gPenDevice = createAndStartHidDevice(
-                "NT01 Stylus", "SPI", 0x0Du, 0x02u, 0x0002u, gBuf->penVtable, kHidPen, &gPenDevice);
-            if (gPenDevice) {
-                gPenReport = IOBufferMemoryDescriptor::withCapacity(
-                    NT01_HID_PEN_BYTES, kIODirectionNone);
-            }
-            unsigned enablePtr = 1u;
-            PE_parse_boot_argn("nt01-touch-pointer", &enablePtr, sizeof(enablePtr));
-            if (enablePtr) {
-                gPointerDevice = createAndStartHidDevice(
-                    "NT01 Pointer", "SPI", 0x01u, 0x02u, 0x0003u, gBuf->pointerVtable, kHidPointer, &gPointerDevice);
-                if (gPointerDevice) {
-                    gPointerReport = IOBufferMemoryDescriptor::withCapacity(
-                        NT01_HID_POINTER_BYTES, kIODirectionNone);
-                }
+            (void)createAndStartHidDevice(gTouchSlot, "NT01 Touchscreen", "SPI",
+                                          0x0Du, 0x04u, 0x0001u, gBuf->touchVtable, kHidTouch);
+            (void)createAndStartHidDevice(gPenSlot, "NT01 Stylus", "SPI",
+                                          0x0Du, 0x02u, 0x0002u, gBuf->penVtable, kHidPen);
+            // Native Direct Touch handles contacts directly; mouse emulation stays opt-in.
+            unsigned enablePtr = 0u;
+            if (PE_parse_boot_argn("nt01-touch-pointer", &enablePtr, sizeof(enablePtr)) && enablePtr == 1u) {
+                (void)createAndStartHidDevice(gPointerSlot, "NT01 Pointer", "SPI",
+                                              0x01u, 0x02u, 0x0003u, gBuf->pointerVtable, kHidPointer);
             }
         }
         native_touch_step = 4u;
@@ -917,6 +1077,7 @@ void touchWorker(void *, wait_result_t) {
 
     if (!fwActive) {
         IOLog("NT01 Touch: stopping poll thread (controller firmware inactive)\n");
+        nt01TouchDiagLog("no-fw");
         thread_terminate(current_thread());
         return;
     }
@@ -926,6 +1087,8 @@ void touchWorker(void *, wait_result_t) {
     uint8_t lastTouchReport[NT01_HID_TOUCH_BYTES] = {};
     bool touchSentAny = false;
     bool penActive = false;
+    bool ptrDown = false;
+    uint16_t lastPx = 0u, lastPy = 0u;
     unsigned watchdogStreak = 0u;
     uint8_t reportBuf[NT01_NVT_POINT_REPORT_BYTES] = {};
     struct nt01_nvt_point rawPoints[NT01_NVT_MAX_CONTACTS];
@@ -934,14 +1097,21 @@ void touchWorker(void *, wait_result_t) {
     publishTouchFrame(rawPoints, 0, prevContacts, prevCount, lastTouchReport, touchSentAny);
 
     native_touch_step = 5u;
+    nt01TouchDiagLog("init");
     IOLog("NT01 Touch: poll loop entered\n");
     for (;;) {
         native_touch_loop_count = native_touch_loop_count + 1u;
         if ((native_touch_loop_count & 255u) == 0u) nt01TouchDiagLog("loop");
-        const bool irqLow = (mmioRd32(gIrqPin, 4u) & 1u) == 0u;
-        if (!irqLow && prevCount == 0u && !penActive) {
+
+        bool rawLatched = gIrqEdgeCapture && ((mmioRd32(gIrqPin, 12u) & 1u) != 0u);
+        if (rawLatched) mmioWr32(gIrqPin, 12u, 0u);
+        bool irqLow = (mmioRd32(gIrqPin, 4u) & 1u) == 0u;
+        if (!rawLatched && !irqLow && prevCount == 0u && !penActive) {
             IOSleep(8);
-            if ((mmioRd32(gIrqPin, 4u) & 1u) != 0u) {
+            rawLatched = gIrqEdgeCapture && ((mmioRd32(gIrqPin, 12u) & 1u) != 0u);
+            if (rawLatched) mmioWr32(gIrqPin, 12u, 0u);
+            irqLow = (mmioRd32(gIrqPin, 4u) & 1u) == 0u;
+            if (!rawLatched && !irqLow) {
                 native_touch_irq_skip = native_touch_irq_skip + 1u;
                 continue;
             }
@@ -954,11 +1124,14 @@ void touchWorker(void *, wait_result_t) {
         }
         native_touch_frames = native_touch_frames + 1u;
 
-        const int count = nt01_nvt_decode_points(
-            reportBuf, sizeof(reportBuf), NT01_PANEL_WIDTH, NT01_PANEL_HEIGHT,
+        const int count = nt01_nvt_decode_points_ex(
+            reportBuf, sizeof(reportBuf), gFwAbsX, gFwAbsY, gFwProto,
             rawPoints, NT01_NVT_MAX_CONTACTS);
+        if (count == NT01_NVT_ERR_IDLE) {
+            IOSleep(8);
+            continue;
+        }
         if (count == NT01_NVT_ERR_FRAME) {
-            if (reportBuf[0] == 0x77u) { IOSleep(10); continue; }
             if (++watchdogStreak >= 3u && nt01_novatek_fw_size >= NT01_TOUCH_FW_SIZE) {
                 watchdogStreak = 0u;
                 publishTouchFrame(rawPoints, 0, prevContacts, prevCount, lastTouchReport, touchSentAny);
@@ -972,61 +1145,61 @@ void touchWorker(void *, wait_result_t) {
         native_touch_valid = native_touch_valid + 1u;
         if (count > 0) {
             native_touch_contacts = native_touch_contacts + static_cast<uint32_t>(count);
-            tickleUserActivity(gTouchDevice);
+            tickleUserActivity(gTouchSlot.dev);
         }
 
         publishTouchFrame(rawPoints, count, prevContacts, prevCount, lastTouchReport, touchSentAny);
 
         // Active Stylus handling (rotated to match fb-rotate)
-        if (gPenDevice && gPenVtableReady && gPenReport) {
+        if (gPenSlot.ready) {
             struct nt01_nvt_pen pen = {};
             uint8_t penPkt[NT01_HID_PEN_BYTES] = {};
             if (nt01_nvt_decode_pen(reportBuf, sizeof(reportBuf), &pen) == 1) {
-                unsigned px = 0u, py = 0u;
+                unsigned sx = 0u, sy = 0u, px = 0u, py = 0u;
                 int8_t tx = 0, ty = 0;
-                nt01_rotate_point(gFbRotate, pen.x, pen.y,
-                                  NT01_TOUCH_ABS_X_MAX + 1u, NT01_TOUCH_ABS_Y_MAX + 1u,
+                scaleToBoardAbs(pen.x, pen.y, &sx, &sy);
+                nt01_rotate_point(gFbRotate, sx, sy,
+                                  NT01_TOUCH_ABS_X_MAX, NT01_TOUCH_ABS_Y_MAX,
                                   &px, &py, nullptr, nullptr);
                 nt01_rotate_tilt(gFbRotate, pen.tilt_x, pen.tilt_y, &tx, &ty);
                 if (nt01_hid_pen_report(1, pen.pressure > 0u, pen.btn1, pen.btn2,
                                         static_cast<uint16_t>(px), static_cast<uint16_t>(py),
                                         pen.pressure, tx, ty,
                                         penPkt, sizeof(penPkt)) == sizeof(penPkt)) {
-                    (void)submitReport(gPenDevice, gBuf->penVtable, gPenReport, penPkt, sizeof(penPkt));
+                    (void)submitReport(gPenSlot, penPkt, sizeof(penPkt));
                     penActive = true;
-                    tickleUserActivity(gPenDevice);
+                    tickleUserActivity(gPenSlot.dev);
                 }
             } else if (penActive) {
                 if (nt01_hid_pen_report(0, 0, 0, 0, 0u, 0u, 0u, 0, 0,
                                         penPkt, sizeof(penPkt)) == sizeof(penPkt)) {
-                    (void)submitReport(gPenDevice, gBuf->penVtable, gPenReport, penPkt, sizeof(penPkt));
+                    (void)submitReport(gPenSlot, penPkt, sizeof(penPkt));
                 }
                 penActive = false;
             }
         }
 
-        // Absolute pointer (rotated to match fb-rotate)
-        if (gPointerDevice && gPointerVtableReady && gPointerReport) {
-            static bool ptrDown = false;
-            static uint16_t lastPx = 0u, lastPy = 0u;
+        // Opt-in absolute pointer (rotated to match fb-rotate)
+        if (gPointerSlot.ready) {
             uint8_t ptrPkt[NT01_HID_POINTER_BYTES] = {};
             if (count > 0) {
-                unsigned lx = 0u, ly = 0u, lw = NT01_PANEL_WIDTH, lh = NT01_PANEL_HEIGHT;
-                nt01_rotate_point(gFbRotate, rawPoints[0].x, rawPoints[0].y,
-                                  NT01_PANEL_WIDTH, NT01_PANEL_HEIGHT, &lx, &ly, &lw, &lh);
+                unsigned sx = 0u, sy = 0u, lx = 0u, ly = 0u, lw = NT01_TOUCH_ABS_X_MAX, lh = NT01_TOUCH_ABS_Y_MAX;
+                scaleToBoardAbs(rawPoints[0].x, rawPoints[0].y, &sx, &sy);
+                nt01_rotate_point(gFbRotate, sx, sy,
+                                  NT01_TOUCH_ABS_X_MAX, NT01_TOUCH_ABS_Y_MAX, &lx, &ly, &lw, &lh);
                 lastPx = normCoord(lx, lw);
                 lastPy = normCoord(ly, lh);
                 if (!ptrDown) {
                     (void)nt01_hid_pointer_report(0, lastPx, lastPy, ptrPkt, sizeof(ptrPkt));
-                    (void)submitReport(gPointerDevice, gBuf->pointerVtable, gPointerReport, ptrPkt, sizeof(ptrPkt));
+                    (void)submitReport(gPointerSlot, ptrPkt, sizeof(ptrPkt));
                     IOSleep(1);
                 }
                 (void)nt01_hid_pointer_report(1, lastPx, lastPy, ptrPkt, sizeof(ptrPkt));
-                (void)submitReport(gPointerDevice, gBuf->pointerVtable, gPointerReport, ptrPkt, sizeof(ptrPkt));
+                (void)submitReport(gPointerSlot, ptrPkt, sizeof(ptrPkt));
                 ptrDown = true;
             } else if (ptrDown) {
                 (void)nt01_hid_pointer_report(0, lastPx, lastPy, ptrPkt, sizeof(ptrPkt));
-                (void)submitReport(gPointerDevice, gBuf->pointerVtable, gPointerReport, ptrPkt, sizeof(ptrPkt));
+                (void)submitReport(gPointerSlot, ptrPkt, sizeof(ptrPkt));
                 ptrDown = false;
             }
         }

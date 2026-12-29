@@ -384,8 +384,24 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         'kickOnce directOn flip',
     )
     replace_once(
+        '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {\n'
+        '            publishOneLayer();removeProperty("IOMFBDisableFlip");return;\n'
+        '        }',
+        '        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {\n'
+        '            if(nt01FbRotate()!=0u && !fenceTimer) {\n'
+        '                if(IOWorkLoop *rloop=getWorkLoop()) {\n'
+        '                    fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);\n'
+        '                    if(fenceTimer && rloop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);\n'
+        '                }\n'
+        '            }\n'
+        '            publishOneLayer();removeProperty("IOMFBDisableFlip");return;\n'
+        '        }',
+        'startDirect rotated fenceTimer',
+    )
+
+    replace_once(
         '        if(!nativeFull && directOn && fenceTimer && !latchRequest) {',
-        '        if(!nativeFull && directOn && !rotSwapped && fenceTimer && !latchRequest) {',
+        '        if(((!nativeFull && directOn && !rotSwapped) || (rotSwapped && !gpuBypass)) && fenceTimer && !latchRequest) {',
         'kickOnce directOn partial',
     )
     replace_once(
@@ -466,35 +482,6 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '        uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
         '        uint64_t stored=UINT64_MAX;',
         'kickOnce full bgra rotated',
-    )
-
-    replace_once(
-        'extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));\n',
-        'extern "C" void sheng_display_standby_wait_awake(void) __attribute__((weak_import));\n'
-        'extern "C" void nt01_touch_diag_dump(void) __attribute__((weak_import));\n',
-        'nt01_touch_diag_dump declaration',
-    )
-
-    replace_once(
-        '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
-        '        if(ml)return validateSwapMultiLayer(request);\n',
-        '    bool validateSwap(const OriginalLegacySwapRequest *request) override {\n'
-        '#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS\n'
-        '        {\n'
-        '            static bool nt01DiagHeld=false;\n'
-        '            if(!nt01DiagHeld) {\n'
-        '                nt01DiagHeld=true;\n'
-        '                unsigned nt01Hold=0u;PE_parse_boot_argn("nt01-diag-hold",&nt01Hold,sizeof(nt01Hold));\n'
-        '                if(nt01Hold>60u)nt01Hold=60u;\n'
-        '                for(unsigned nt01I=0u;nt01I<nt01Hold;++nt01I) {\n'
-        '                    if(&nt01_touch_diag_dump)nt01_touch_diag_dump();\n'
-        '                    IOSleep(1000);\n'
-        '                }\n'
-        '            }\n'
-        '        }\n'
-        '#endif\n'
-        '        if(ml)return validateSwapMultiLayer(request);\n',
-        'validateSwap diag hold',
     )
 
     dst.parent.mkdir(parents=True, exist_ok=True)

@@ -12,28 +12,35 @@
 
 #define NT01_HID_TOUCH_REPORT_ID        3u
 #define NT01_HID_TOUCH_MAX_CONTACTS     10u
-#define NT01_HID_TOUCH_PAYLOAD_BYTES    61u
-#define NT01_HID_TOUCH_BYTES            62u
+#define NT01_HID_TOUCH_PAYLOAD_BYTES    83u
+#define NT01_HID_TOUCH_BYTES            84u
+#define NT01_HID_TOUCH_MAX_X_PORTRAIT   17999u
+#define NT01_HID_TOUCH_MAX_Y_PORTRAIT   28799u
 #define NT01_HID_TOUCH_NORM_MAX         32767u
 
 #define NT01_HID_PEN_REPORT_ID          4u
 #define NT01_HID_PEN_PAYLOAD_BYTES      9u
 #define NT01_HID_PEN_BYTES              10u
 
-#define NT01_HID_POINTER_BYTES          5u
+#define NT01_HID_POINTER_REPORT_ID      1u
+#define NT01_HID_POINTER_PAYLOAD_BYTES  5u
+#define NT01_HID_POINTER_BYTES          6u
 #define NT01_HID_POINTER_MAX            32767u
 
 struct nt01_hid_contact {
     uint8_t id;
     uint8_t active;
-    uint16_t x;  /* 0..32767 normalized */
-    uint16_t y;  /* 0..32767 normalized */
+    uint8_t width;  /* physical contact diameter in 0.1 mm units (0..255) */
+    uint16_t x;     /* logical panel X (0..17999 portrait, 0..28799 landscape) */
+    uint16_t y;     /* logical panel Y (0..28799 portrait, 0..17999 landscape) */
 };
 
 extern const uint8_t nt01_hid_consumer_descriptor[];
 extern const unsigned nt01_hid_consumer_descriptor_bytes;
 extern const uint8_t nt01_hid_touch_descriptor[];
 extern const unsigned nt01_hid_touch_descriptor_bytes;
+extern const uint8_t nt01_hid_touch_landscape_descriptor[];
+extern const unsigned nt01_hid_touch_landscape_descriptor_bytes;
 extern const uint8_t nt01_hid_pen_descriptor[];
 extern const unsigned nt01_hid_pen_descriptor_bytes;
 extern const uint8_t nt01_hid_pen_landscape_descriptor[];
@@ -43,7 +50,7 @@ extern const unsigned nt01_hid_pointer_descriptor_bytes;
 
 unsigned nt01_hid_consumer_report(uint32_t mask, uint8_t *report, size_t bytes);
 unsigned nt01_hid_touch_report(const struct nt01_hid_contact *contacts, unsigned count,
-                               uint8_t *report, size_t bytes);
+                               uint16_t scan_time, uint8_t *report, size_t bytes);
 unsigned nt01_hid_pen_report(int in_range, int tip, int barrel1, int barrel2,
                              uint16_t x, uint16_t y, uint16_t pressure,
                              int8_t tilt_x, int8_t tilt_y,

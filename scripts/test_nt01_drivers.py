@@ -53,6 +53,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertEqual(defs['NT01_LP8556_ADDR'], 0x2c)
         self.assertEqual(defs['NT01_AW882XX_ADDR0'], 0x34)
         self.assertEqual(defs['NT01_AW882XX_ADDR3'], 0x37)
+        self.assertEqual(defs['NT01_TOUCH_RESET_GPIO'], 161)
         self.assertEqual(defs['NT01_TOUCH_IRQ_GPIO'], 162)
         self.assertEqual(defs['NT01_TOUCH_SPI_MAX_HZ'], 9600000)
         self.assertEqual(defs['NT01_TOUCH_ABS_X_MAX'], 18000)
@@ -111,7 +112,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('gpu-preempt=0', board['payload']['kernel_args'])
         self.assertIn('fb-rotate=1', board['payload']['kernel_args'])
         self.assertIn('touch=4', board['payload']['kernel_args'])
-        self.assertIn('nt01-touch-pointer=1', board['payload']['kernel_args'])
+        self.assertNotIn('nt01-touch-pointer=1', board['payload']['kernel_args'])
         self.assertIn('backlight=1', board['payload']['kernel_args'])
         self.assertIn('buttons=1', board['payload']['kernel_args'])
         self.assertIn('usb=2', board['payload']['kernel_args'])
@@ -124,7 +125,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('root-partition=unixnu', board['payload']['kernel_args'])
         self.assertIn('data-persist=2', board['payload']['kernel_args'])
         self.assertNotIn('data-reset=1', board['payload']['kernel_args'])
-        self.assertIn('nt01-diag-hold=15', board['payload']['kernel_args'])
+        self.assertNotIn('nt01-diag-hold=15', board['payload']['kernel_args'])
         install_args = ' '.join(board['payload']['install']['confirm_args'])
         self.assertIn('data-reset=1', install_args)
         self.assertEqual(board['bootimg']['image']['header_version'], 4)
@@ -220,8 +221,15 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('IOHIDResource', touch)
         self.assertIn('nt01_hid_pen_landscape_descriptor', touch)
         self.assertIn('instanceConstructed()', touch)
-        self.assertIn('if (slotOut) *slotOut = dev;', touch)
-        self.assertLess(touch.index('if (slotOut) *slotOut = dev;'), touch.index('dev->start(gHidResource)'))
+        self.assertIn('slot.dev = dev;', touch)
+        self.assertLess(touch.index('slot.dev = dev;'), touch.index('dev->start(gHidResource)'))
+        self.assertIn('pulseResetPin()', touch)
+        self.assertIn('hidGetWorkLoop', touch)
+        self.assertIn('hidNewTransportString', touch)
+        self.assertIn('hidNewProductString', touch)
+        self.assertIn('nt01_hid_touch_landscape_descriptor', touch)
+        self.assertIn('nt01_nvt_decode_points_ex', touch)
+        self.assertIn('slot.loop->runAction(&submitReportAction, nullptr, &ctx)', touch)
         self.assertIn('nt01_touch_diag_dump', touch)
         self.assertIn('NT01 TOUCH DIAG', touch)
         self.assertIn('native_touch_loop_count', touch)
@@ -253,8 +261,10 @@ class TestNt01Drivers(unittest.TestCase):
         builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
         self.assertIn('def stage_legacy_display_source(', builder)
         self.assertIn("'staged-legacy-display' / 'NativeLegacyDisplay.cpp'", builder)
-        self.assertIn('validateSwap diag hold', builder)
-        self.assertIn('nt01_touch_diag_dump declaration', builder)
+        self.assertIn('startDirect rotated fenceTimer', builder)
+        self.assertIn('(rotSwapped && !gpuBypass)', builder)
+        self.assertNotIn('validateSwap diag hold', builder)
+        self.assertNotIn('nt01_touch_diag_dump declaration', builder)
 
     def test_aw882xx_addresses_and_impedance_bounds(self) -> None:
         c_text = (PKG / 'Nt01Aw882xx.c').read_text(encoding='utf-8')
@@ -301,6 +311,9 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertEqual(len(hid_vals), 334)
         self.assertEqual(hid_vals, [int(d, 16) for _, d in hid_json['slots']])
         self.assertIn('#define NT01_HID_INSTANCE_BYTES    0xd0u', hid_hdr)
+        self.assertIn('#define NT01_HID_SLOT_GET_WORK_LOOP    215u', hid_hdr)
+        self.assertIn('#define NT01_HID_SLOT_NEW_TRANSPORT    275u', hid_hdr)
+        self.assertIn('#define NT01_HID_SLOT_NEW_PRODUCT      277u', hid_hdr)
         self.assertIn('#define NT01_HID_METACLASS_VA      0xfffffff00cc24958ULL', hid_hdr)
         self.assertIn('#define NT01_HID_C2_VA             0xfffffff00ab353f0ULL', hid_hdr)
 
@@ -360,12 +373,17 @@ class TestNt01Drivers(unittest.TestCase):
 
     def test_hid_touch_and_pen_descriptor_bit_lengths(self) -> None:
         src = (PKG / 'Nt01Hid.c').read_text(encoding='utf-8')
-        # Count bytes for Report ID 3 (10 fingers * 48 bits + 8 bits count = 488 bits = 61 B payload).
-        self.assertIn('NT01_FINGER_DESC, NT01_FINGER_DESC', src)
-        self.assertEqual(src.count('NT01_FINGER_DESC,'), 10)
-        self.assertIn('0x09u, 0x47u', src)  # Touch Valid (confidence) usage
+        # Report ID 3 Direct Touch: 10 fingers * 64 bits + 8b count + 16b scan time = 664 bits (83 B payload, 84 B total).
+        self.assertIn('NT01_FINGER_PORTRAIT, NT01_FINGER_PORTRAIT', src)
+        self.assertEqual(src.count('NT01_FINGER_PORTRAIT,'), 10)
+        self.assertEqual(src.count('NT01_FINGER_LANDSCAPE,'), 10)
+        self.assertIn('0x09u, 0x32u', src)  # InRange usage
+        self.assertIn('0x09u, 0x47u', src)  # Confidence usage
+        self.assertIn('0x09u, 0x48u', src)  # Width usage
         self.assertIn('0x09u, 0x54u', src)  # Contact Count usage
-        self.assertIn('flags = c->active ? 0x03u : 0x02u;', src)
+        self.assertIn('0x09u, 0x56u', src)  # Relative Scan Time usage
+        self.assertIn('flags = c->active ? 0x07u : 0x02u;', src)
+        self.assertIn('0x85u, NT01_HID_POINTER_REPORT_ID', src)
         self.assertIn('0x26u, 0x50u, 0x46u', src)  # 18000 logical X max for stylus
         self.assertIn('0x26u, 0x80u, 0x70u', src)  # 28800 logical Y max for stylus
 
