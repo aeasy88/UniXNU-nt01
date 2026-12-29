@@ -179,13 +179,15 @@ timeout = 3
 # clock-gated touch/stylus/pointer, LP8556 backlight + standby, physical buttons
 # Consumer Control HID, and USB-C OTG host while dropping verbose exec-log=1.
 # Test 16b (e88b912, run 52304589361) reached the macOS 27.3 desktop on hardware;
-# Test 16d drops the blocking nt01-diag-hold=15 (Test 16c) and synthetic mouse
-# pointer (opt-in via nt01-touch-pointer=1), waits on Adreno 750 GPU fences
-# before rotated CPU blits, and upgrades NT36532 reset/edge-IRQ/Direct Touch HID.
+# Test 16d removed blocking nt01-diag-hold=15 (Test 16c) and synthetic mouse
+# pointer (opt-in via nt01-touch-pointer=1); Test 16e enables live -v diagnostics,
+# removes unverified GPIO 161 reset per DTBO[15], and guards rotated GPU-fence
+# waits behind live Adreno fence publication.
 kernel_args = [
   "serial=3",
   "debug=0x14e",
   "vc-text=1",
+  "-v",
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",

@@ -173,6 +173,14 @@ static inline unsigned nt01FbRotate() {
     unsigned rot=0;PE_parse_boot_argn("fb-rotate",&rot,sizeof(rot));
     return (rot==1u || rot==3u)?rot:0u;
 }
+static inline bool nt01RotFenceReady() {
+    unsigned en=1u;PE_parse_boot_argn("fb-rot-fence",&en,sizeof(en));
+    if(en==0u)return false;
+    uint32_t a=0u,b=0u,c=0u,d=0u;
+    if(&native_adreno_both_rings_fences && native_adreno_both_rings_fences(&a,&b,&c,&d))return true;
+    if(&native_adreno_fences && native_adreno_fences(&a,&b))return true;
+    return false;
+}
 static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
                                 const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot) {
     if((rot!=1u && rot!=3u) || physW!=logH || physH!=logW || !physW || !physH ||
@@ -401,7 +409,7 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
 
     replace_once(
         '        if(!nativeFull && directOn && fenceTimer && !latchRequest) {',
-        '        if(((!nativeFull && directOn && !rotSwapped) || (rotSwapped && !gpuBypass)) && fenceTimer && !latchRequest) {',
+        '        if(((!nativeFull && directOn && !rotSwapped) || (rotSwapped && !gpuBypass && nt01RotFenceReady())) && fenceTimer && !latchRequest) {',
         'kickOnce directOn partial',
     )
     replace_once(

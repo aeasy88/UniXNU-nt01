@@ -4,7 +4,7 @@
 //
 // Boot argument `touch`:
 //   0      disabled (Consumer Control HID still starts if buttons=1)
-//   1      clock-gated read-only GENI SPI0 (0x00a90000) & TLMM GPIO 161/162 snapshot
+//   1      clock-gated read-only GENI SPI0 (0x00a90000) & TLMM GPIO 162 snapshot
 //   2      SPI bring-up + optional firmware download + point-report telemetry (no HID)
 //   3, 4   full native macOS 27.3 Direct Touch + stylus + buttons HID devices attached to
 //          IOHIDResource with displayUUID / kUSBContainerID matching NativeLegacyDisplay::IOMFBUUID.
@@ -151,7 +151,6 @@ Region gGccVote;
 Region gGccWrapCbcr;
 Region gGccSeCbcr;
 Region gSpiPins;
-Region gResetPin;
 Region gIrqPin;
 TouchBuffers *gBuf;
 bool gUseGpioSpi;
@@ -281,22 +280,6 @@ void setupPinsGpio(void) {
     mmioWr32(gSpiPins, 1u * kTlmmGpioStride, outCfg);
     gUseGpioSpi = true;
     IOLog("NT01 Touch: switched pins 48..51 -> GPIO SPI mode 0\n");
-}
-
-void pulseResetPin(void) {
-    if (!gResetPin.va) return;
-    const uint32_t ctl = mmioRd32(gResetPin, 0u);
-    const uint32_t io = mmioRd32(gResetPin, 4u);
-    if (ctl == UINT32_MAX || io == UINT32_MAX) return;
-    // Drive GPIO 161 (touch reset) low 10 ms -> high 30 ms at 8 mA, matching SM8650 pmx_ts_active.
-    mmioWr32(gResetPin, 4u, 0u);
-    const uint32_t outCfg = (ctl & ~(3u | (0xfu << 2) | (7u << 6))) | (3u << 6) | (1u << 9);
-    mmioWr32(gResetPin, 0u, outCfg);
-    IOSleep(10);
-    mmioWr32(gResetPin, 4u, 2u);
-    IOSleep(30);
-    IOLog("NT01 Touch: pulsed reset gpio%u (prev ctl=0x%x io=0x%x -> now 0x%x/0x%x)\n",
-          NT01_TB_GPIO_RESET, ctl, io, mmioRd32(gResetPin, 0u), mmioRd32(gResetPin, 4u));
 }
 
 void setupIrqPin(void) {
@@ -574,7 +557,7 @@ IOReturn submitReport(HidDeviceSlot &slot, const uint8_t *bytes, unsigned len) {
     IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(bytes, len, kIODirectionNone);
     if (!buf) return kIOReturnNoMemory;
     SubmitReportCtx ctx = {&slot, buf};
-    const IOReturn rc = slot.loop->runAction(&submitReportAction, nullptr, &ctx);
+    const IOReturn rc = slot.loop->runAction(&submitReportAction, slot.dev, &ctx);
     buf->release();
     return rc;
 }
@@ -798,6 +781,12 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
         curCount++;
     }
 
+    if (outCount == 0u) {
+        prevCount = curCount;
+        if (curCount) memcpy(prev, cur, curCount * sizeof(cur[0]));
+        return;
+    }
+
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     const uint16_t scanTime = static_cast<uint16_t>((ns / 100000ULL) & 0xffffu);
@@ -895,10 +884,7 @@ bool identifyController(void) {
         if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
     }
     if (nt01_nvt_identify(&gChip, 1) == NT01_NVT_OK) return true;
-    // Hardware reset via GPIO 161 (pmx_ts_active) if controller remained held in reset or wedged.
-    pulseResetPin();
-    if (nt01_nvt_identify(&gChip, 0) == NT01_NVT_OK) return true;
-    return nt01_nvt_identify(&gChip, 1) == NT01_NVT_OK;
+    return false;
 }
 
 void touchWorker(void *, wait_result_t) {
@@ -917,12 +903,9 @@ void touchWorker(void *, wait_result_t) {
         !mapRegion(NT01_GCC_BASE + 0x18000ULL, 0x1000ULL, gGccSeCbcr, false) ||
         !mapRegion(NT01_TB_TLMM_BASE + NT01_TOUCH_SPI_PIN_MISO * kTlmmGpioStride,
                    4u * kTlmmGpioStride, gSpiPins, true) ||
-        !mapRegion(NT01_TB_TLMM_BASE + NT01_TB_GPIO_RESET * kTlmmGpioStride,
-                   kTlmmGpioStride, gResetPin, true) ||
         !mapRegion(NT01_TB_TLMM_BASE + NT01_TB_GPIO_IRQ * kTlmmGpioStride,
                    kTlmmGpioStride, gIrqPin, true)) {
         unmapRegion(gIrqPin);
-        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -936,7 +919,6 @@ void touchWorker(void *, wait_result_t) {
     // CRITICAL: vote & verify all 5 SM8650 QUP1 SE4 clocks BEFORE touching 0x00a90000 / 0x00ac0000!
     if (!voteQup1Clocks()) {
         unmapRegion(gIrqPin);
-        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -952,7 +934,6 @@ void touchWorker(void *, wait_result_t) {
         unmapRegion(gWrap);
         unmapRegion(gSe);
         unmapRegion(gIrqPin);
-        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -968,16 +949,14 @@ void touchWorker(void *, wait_result_t) {
     nt01_touch_regs[2] = mmioRd32(gIrqPin, 0u);
     nt01_touch_regs[3] = mmioRd32(gIrqPin, 4u);
     native_touch_stage_done = 1u;
-    IOLog("NT01 Touch: stage1 fw=0x%x clk=0x%x rst%u=0x%x/0x%x irq%u=0x%x/0x%x rot=%u max=%uHz fw_blob=%zu\n",
+    IOLog("NT01 Touch: stage1 fw=0x%x clk=0x%x irq%u=0x%x/0x%x rot=%u max=%uHz fw_blob=%zu\n",
           nt01_touch_regs[0], nt01_touch_regs[1],
-          NT01_TB_GPIO_RESET, mmioRd32(gResetPin, 0u), mmioRd32(gResetPin, 4u),
           NT01_TB_GPIO_IRQ, nt01_touch_regs[2], nt01_touch_regs[3],
           gFbRotate, NT01_TB_SPI_MAX_HZ, nt01_novatek_fw_size);
     if (req == 1u) {
         unmapRegion(gWrap);
         unmapRegion(gSe);
         unmapRegion(gIrqPin);
-        unmapRegion(gResetPin);
         unmapRegion(gSpiPins);
         unmapRegion(gGccSeCbcr);
         unmapRegion(gGccWrapCbcr);
@@ -1092,9 +1071,6 @@ void touchWorker(void *, wait_result_t) {
     unsigned watchdogStreak = 0u;
     uint8_t reportBuf[NT01_NVT_POINT_REPORT_BYTES] = {};
     struct nt01_nvt_point rawPoints[NT01_NVT_MAX_CONTACTS];
-
-    // Send one initial empty report so WindowServer confirms digitizer liveness.
-    publishTouchFrame(rawPoints, 0, prevContacts, prevCount, lastTouchReport, touchSentAny);
 
     native_touch_step = 5u;
     nt01TouchDiagLog("init");

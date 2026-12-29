@@ -19,7 +19,6 @@
 #define NT01_TB_GCC_BASE             NT01_GCC_BASE
 #define NT01_TB_TLMM_BASE            NT01_TLMM_BASE
 #define NT01_TB_GPIO_STRIDE          0x1000u
-#define NT01_TB_GPIO_RESET           NT01_TOUCH_RESET_GPIO
 #define NT01_TB_GPIO_IRQ             NT01_TOUCH_IRQ_GPIO
 #define NT01_TB_SPI_IRQ              NT01_TOUCH_SPI_NUM
 #define NT01_TB_SPI_MAX_HZ           NT01_TOUCH_SPI_MAX_HZ

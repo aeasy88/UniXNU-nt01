@@ -128,7 +128,9 @@
 #define NT01_TOUCH_SPI_PIN_CLK       50u
 #define NT01_TOUCH_SPI_PIN_CS        51u
 #define NT01_TOUCH_SPI_FUNC          1u
-#define NT01_TOUCH_RESET_GPIO        161u           // 0xa1 on TLMM GPIO tile 0x0f100000 (pmx_ts_active)
+// DTBO[15] /fragment@67/__overlay__/novatek@0 declares only irq-gpio=162 with no
+// separate touch reset GPIO; panel reset GPIO 133 belongs to live hx8394d display
+// and must not be pulsed by the touch driver.
 #define NT01_TOUCH_IRQ_GPIO          162u           // 0xa2 on TLMM GPIO tile 0x0f100000
 #define NT01_TOUCH_SPI_MAX_HZ        9600000u       // 0x00927c00
 #define NT01_TOUCH_ABS_X_MAX         18000u         // live getevent /dev/input/event7 & event8
