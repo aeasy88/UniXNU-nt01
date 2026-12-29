@@ -19,6 +19,7 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#include <sys/sysctl.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
@@ -56,6 +57,7 @@ volatile uint32_t native_touch_hid_reports;
 volatile uint32_t native_touch_loop_count;
 volatile uint32_t native_touch_read_err;
 volatile uint32_t native_touch_irq_skip;
+volatile uint32_t native_touch_bad_sum;
 volatile int native_touch_error;
 volatile int native_touch_last_x = -1;
 volatile int native_touch_last_y = -1;
@@ -172,6 +174,8 @@ HidDeviceSlot gConsumerSlot;
 bool gHidMetaAttempted;
 const OSMetaClass *gHidMetaClass;
 volatile uint64_t gLastWakeMs;
+struct sysctl_oid gTouchDiagOid;
+int gTouchDiagSysctlRegistered;
 
 struct Nt01HidObj {
     uint8_t familyStorage[NT01_HID_INSTANCE_BYTES];
@@ -808,23 +812,54 @@ void publishTouchFrame(const struct nt01_nvt_point *pts, int count,
     }
 }
 
-void nt01TouchDiagLog(const char *tag) {
+void formatTouchDiag(char *buf, size_t cap, const char *tag) {
+    if (!buf || cap == 0u) return;
     const uint32_t irq = gIrqPin.va ? (mmioRd32(gIrqPin, 4u) & 1u) : 0xffffffffu;
-    IOLog("NT01 TOUCH DIAG %s: step=%u req=%u done=%u err=%d frames=%u valid=%u contacts=%u hid=%u loop=%u readerr=%u irqskip=%u irq=0x%x edge=%u cnt=%u seq=%u last=%d,%d dev=%d%d%d vt=%d%d%d fw=0x%x proto=0x%x abs=%ux%u spi=%u regs=%x,%x\n",
-          tag,
-          static_cast<unsigned>(native_touch_step), static_cast<unsigned>(native_touch_stage_req),
-          static_cast<unsigned>(native_touch_stage_done), static_cast<int>(native_touch_error),
-          static_cast<unsigned>(native_touch_frames), static_cast<unsigned>(native_touch_valid),
-          static_cast<unsigned>(native_touch_contacts), static_cast<unsigned>(native_touch_hid_reports),
-          static_cast<unsigned>(native_touch_loop_count), static_cast<unsigned>(native_touch_read_err),
-          static_cast<unsigned>(native_touch_irq_skip), irq, gIrqEdgeCapture ? 1u : 0u,
-          static_cast<unsigned>(native_touch_count), static_cast<unsigned>(native_touch_seq),
-          static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y),
-          gTouchSlot.dev ? 1 : 0, gPenSlot.dev ? 1 : 0, gPointerSlot.dev ? 1 : 0,
-          gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
-          static_cast<unsigned>(nt01_touch_fw_ver), static_cast<unsigned>(gFwProto),
-          gFwAbsX, gFwAbsY, static_cast<unsigned>(nt01_touch_spi_mode),
-          static_cast<unsigned>(nt01_touch_regs[0]), static_cast<unsigned>(nt01_touch_regs[1]));
+    snprintf(buf, cap,
+             "NT01 TOUCH DIAG %s: step=%u req=%u done=%u err=%d id=%02x%02x%02x%02x%02x%02x buf=0x%x frames=%u valid=%u contacts=%u hid=%u badsum=%u loop=%u readerr=%u irqskip=%u irq=0x%x edge=%u cnt=%u seq=%u last=%d,%d dev=%d%d%d vt=%d%d%d fw=0x%x proto=0x%x abs=%ux%u spi=%u regs=%x,%x",
+             tag,
+             static_cast<unsigned>(native_touch_step), static_cast<unsigned>(native_touch_stage_req),
+             static_cast<unsigned>(native_touch_stage_done), static_cast<int>(native_touch_error),
+             gChip.id[0], gChip.id[1], gChip.id[2], gChip.id[3], gChip.id[4], gChip.id[5],
+             static_cast<unsigned>(gChip.event_buf),
+             static_cast<unsigned>(native_touch_frames), static_cast<unsigned>(native_touch_valid),
+             static_cast<unsigned>(native_touch_contacts), static_cast<unsigned>(native_touch_hid_reports),
+             static_cast<unsigned>(native_touch_bad_sum),
+             static_cast<unsigned>(native_touch_loop_count), static_cast<unsigned>(native_touch_read_err),
+             static_cast<unsigned>(native_touch_irq_skip), irq, gIrqEdgeCapture ? 1u : 0u,
+             static_cast<unsigned>(native_touch_count), static_cast<unsigned>(native_touch_seq),
+             static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y),
+             gTouchSlot.dev ? 1 : 0, gPenSlot.dev ? 1 : 0, gPointerSlot.dev ? 1 : 0,
+             gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
+             static_cast<unsigned>(nt01_touch_fw_ver), static_cast<unsigned>(gFwProto),
+             gFwAbsX, gFwAbsY, static_cast<unsigned>(nt01_touch_spi_mode),
+             static_cast<unsigned>(nt01_touch_regs[0]), static_cast<unsigned>(nt01_touch_regs[1]));
+}
+
+void nt01TouchDiagLog(const char *tag) {
+    char buf[384];
+    formatTouchDiag(buf, sizeof(buf), tag);
+    IOLog("%s\n", buf);
+}
+
+int touchDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    char buf[384];
+    formatTouchDiag(buf, sizeof(buf), "sysctl");
+    return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
+}
+
+void registerTouchDiagSysctl(void) {
+    if (gTouchDiagSysctlRegistered) return;
+    gTouchDiagSysctlRegistered = 1;
+    gTouchDiagOid.oid_parent = &sysctl__kern_children;
+    gTouchDiagOid.oid_number = OID_AUTO;
+    gTouchDiagOid.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    gTouchDiagOid.oid_name = "nt01_touch_diag";
+    gTouchDiagOid.oid_handler = touchDiagSysctl;
+    gTouchDiagOid.oid_fmt = "A";
+    gTouchDiagOid.oid_descr = "NT01 Novatek NT36532 touch diagnostic snapshot";
+    gTouchDiagOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gTouchDiagOid);
 }
 
 bool ensureRunningFirmware(bool allowDownload) {
@@ -1117,6 +1152,9 @@ void touchWorker(void *, wait_result_t) {
             continue;
         }
         if (count < 0) continue;
+        uint8_t sum = 0u;
+        for (unsigned i = 0u; i < 65u; ++i) sum = static_cast<uint8_t>(sum + reportBuf[i]);
+        if (sum != 0u) native_touch_bad_sum = native_touch_bad_sum + 1u;
         watchdogStreak = 0u;
         native_touch_valid = native_touch_valid + 1u;
         if (count > 0) {
@@ -1191,6 +1229,7 @@ extern "C" void nt01_touch_diag_dump(void) {
 }
 
 extern "C" void nt01_touch_probe(void) {
+    registerTouchDiagSysctl();
     unsigned req = 0u;
     const bool hasTouch = PE_parse_boot_argn("touch", &req, sizeof(req)) && req > 0u && req <= 4u;
     if (!hasTouch) {

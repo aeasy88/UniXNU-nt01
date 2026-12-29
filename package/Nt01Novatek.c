@@ -74,7 +74,7 @@ int nt01_nvt_chip_init(struct nt01_nvt_chip *chip, const struct nt01_nvt_bus *bu
     chip->scratch_bytes = scratch_bytes;
     chip->rx = rx;
     chip->rx_bytes = rx_bytes;
-    chip->event_buf = NT01_NVT_EVENT_BUF_CASCADE;
+    chip->event_buf = NT01_NVT_EVENT_BUF;
     chip->cascade = 1;
     return NT01_NVT_OK;
 }
@@ -130,9 +130,8 @@ int nt01_nvt_identify(struct nt01_nvt_chip *chip, int reset_first) {
     }
     if (attempt >= attempts) return NT01_NVT_ERR_CHIP;
 
-    /* NT01 reports id[0]=0x20 Cascade Chip (TB710FU NT36532E reports 0x0E).
-     * Check ENB_CASC (bit 0 == 0 => cascade) when not reset, and default to
-     * probing EVENT_BUF_CASCADE (0x11C400) first with 0x125800 fallback. */
+    /* SM8650 NT36532 Cascade uses event buffer 0x125800 for both topologies;
+     * keep 0x11C400 as a read-only probe / retry fallback. */
     int cascade = (chip->id[0] == 0x20u || chip->id[0] == 0x0Eu);
     if (!reset_first) {
         uint8_t casc = 0u;
@@ -141,7 +140,7 @@ int nt01_nvt_identify(struct nt01_nvt_chip *chip, int reset_first) {
         }
     }
     chip->cascade = cascade;
-    chip->event_buf = cascade ? NT01_NVT_EVENT_BUF_CASCADE : NT01_NVT_EVENT_BUF;
+    chip->event_buf = NT01_NVT_EVENT_BUF;
     chip->identified = 1;
     return NT01_NVT_OK;
 }
@@ -301,9 +300,9 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
     if (!diag) diag = &local_diag;
     memset(diag, 0, sizeof(*diag));
 
-    const uint32_t primary_buf = chip->event_buf ? chip->event_buf : NT01_NVT_EVENT_BUF_CASCADE;
-    const uint32_t alt_buf = (primary_buf == NT01_NVT_EVENT_BUF_CASCADE)
-                                 ? NT01_NVT_EVENT_BUF : NT01_NVT_EVENT_BUF_CASCADE;
+    const uint32_t primary_buf = chip->event_buf ? chip->event_buf : NT01_NVT_EVENT_BUF;
+    const uint32_t alt_buf = (primary_buf == NT01_NVT_EVENT_BUF)
+                                 ? NT01_NVT_EVENT_BUF_CASCADE : NT01_NVT_EVENT_BUF;
     diag->event_buf = primary_buf;
 
     unsigned count = 0u;
@@ -314,8 +313,11 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
     diag->cascade_2nd_header = casc2;
 
     for (unsigned attempt = 0u; attempt < 3u; ++attempt) {
-        uint8_t zeros[7] = {0};
+        const uint32_t target_buf = (attempt == 1u) ? alt_buf : primary_buf;
+        const uint32_t other_buf = (target_buf == primary_buf) ? alt_buf : primary_buf;
+        uint8_t zero = 0u;
         diag->attempt = attempt + 1u;
+        diag->event_buf = target_buf;
 
         diag->stage = 1u;
         rc = nt01_nvt_bootloader_reset(chip);
@@ -360,14 +362,11 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
             if (rc != NT01_NVT_OK) { diag->rc = rc; continue; }
         }
 
+        /* Clear only 1 RESET_COMPLETE byte on target_buf (no dual-buffer blind write). */
         diag->stage = 6u;
-        rc = nt01_nvt_write(chip, primary_buf + NT01_NVT_EVENT_RESET_COMP, zeros, sizeof(zeros));
+        rc = nt01_nvt_write(chip, target_buf + NT01_NVT_EVENT_RESET_COMP, &zero, 1u);
         if (rc == NT01_NVT_OK)
-            rc = nt01_nvt_write_byte(chip, primary_buf + NT01_NVT_EVENT_HOST_CMD, NT01_NVT_HOST_CMD_FW_CRC);
-        if (rc == NT01_NVT_OK)
-            rc = nt01_nvt_write(chip, alt_buf + NT01_NVT_EVENT_RESET_COMP, zeros, sizeof(zeros));
-        if (rc == NT01_NVT_OK)
-            rc = nt01_nvt_write_byte(chip, alt_buf + NT01_NVT_EVENT_HOST_CMD, NT01_NVT_HOST_CMD_FW_CRC);
+            rc = nt01_nvt_write_byte(chip, target_buf + NT01_NVT_EVENT_HOST_CMD, NT01_NVT_HOST_CMD_FW_CRC);
         if (rc != NT01_NVT_OK) { diag->rc = rc; continue; }
 
         diag->stage = 7u;
@@ -379,20 +378,20 @@ int nt01_nvt_download_firmware(struct nt01_nvt_chip *chip, const uint8_t *image,
         rc = NT01_NVT_ERR_TIMEOUT;
         for (unsigned i = 0u; i < 40u; ++i) {
             uint8_t b1[5] = {0}, b2[5] = {0};
-            int r1 = nt01_nvt_read(chip, primary_buf + NT01_NVT_EVENT_RESET_COMP, b1, sizeof(b1));
+            int r1 = nt01_nvt_read(chip, target_buf + NT01_NVT_EVENT_RESET_COMP, b1, sizeof(b1));
             if (r1 != NT01_NVT_OK) { rc = r1; break; }
             memcpy(diag->reset_state, b1, sizeof(b1));
             if (b1[0] >= NT01_NVT_RESET_STATE_INIT && b1[0] <= NT01_NVT_RESET_STATE_MAX) {
-                chip->event_buf = primary_buf;
-                diag->event_buf = primary_buf;
+                chip->event_buf = target_buf;
+                diag->event_buf = target_buf;
                 rc = NT01_NVT_OK;
                 break;
             }
-            if (nt01_nvt_read(chip, alt_buf + NT01_NVT_EVENT_RESET_COMP, b2, sizeof(b2)) == NT01_NVT_OK &&
+            if (nt01_nvt_read(chip, other_buf + NT01_NVT_EVENT_RESET_COMP, b2, sizeof(b2)) == NT01_NVT_OK &&
                 b2[0] >= NT01_NVT_RESET_STATE_INIT && b2[0] <= NT01_NVT_RESET_STATE_MAX) {
                 memcpy(diag->reset_state, b2, sizeof(b2));
-                chip->event_buf = alt_buf;
-                diag->event_buf = alt_buf;
+                chip->event_buf = other_buf;
+                diag->event_buf = other_buf;
                 rc = NT01_NVT_OK;
                 break;
             }

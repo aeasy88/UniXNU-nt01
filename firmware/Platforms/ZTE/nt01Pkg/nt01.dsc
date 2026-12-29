@@ -110,3 +110,6 @@
 
   # Firmware log QR exporter.
   UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
+
+  # Open-source SPMI physical button input for the UniXNU boot menu.
+  nt01Pkg/Drivers/Nt01KeyInputDxe/Nt01KeyInputDxe.inf

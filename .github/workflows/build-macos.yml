@@ -299,6 +299,16 @@ jobs:
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
 
+      - name: Restore persistent macOS Data seed cache
+        if: inputs.mode == 'full'
+        id: data-seed-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: nt01-data-seed-v1-macos-27.3-26C5035r-108g
+          path: |
+            ${{ steps.cfg.outputs.work }}/runtime/data.dbr
+            ${{ steps.cfg.outputs.work }}/runtime/inputs.json
+
       - name: Install Rust toolchain for NativeMetal
         if: inputs.mode == 'full'
         run: |
@@ -362,15 +372,32 @@ jobs:
           INPUT_SEED: ${{ inputs.unique_chip_id }}
           SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           INIT_DATA: ${{ inputs.init_data }}
+          PAGE_SIZE: ${{ inputs.page_size }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
         run: |
           SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          CFG_DIR="nt01_macos"
+          if [ "$PAGE_SIZE" = "4k" ]; then CFG_DIR="nt01_macos_4k"; fi
           cd UniXNU
+          DATA_SEED="out/nt01/macos-27.3-26C5035r/$CFG_DIR/runtime/data.dbr"
           EXTRA=()
-          if [ "$INIT_DATA" = "true" ]; then EXTRA+=(--init-data); fi
+          if [ -f "$DATA_SEED" ]; then
+            echo "Reusing cached persistent Data seed (preserving Data Volume UUID; ignoring --init-data)"
+            shasum -a 256 "$DATA_SEED"
+            if [ -f "out/nt01/macos-27.3-26C5035r/$CFG_DIR/runtime/inputs.json" ]; then
+              cat "out/nt01/macos-27.3-26C5035r/$CFG_DIR/runtime/inputs.json"
+            fi
+          elif [ "$INIT_DATA" = "true" ]; then
+            EXTRA+=(--init-data)
+          fi
           # --init-data requires kernel and payload in the same invocation so the new
           # Data volume UUID is bound into the kernel config before compilation.
           ./unixnu build kernel payload -D ../device --os macos-27 --uefi ../uefi-nt01 --unique-chip-id "$SEED" "${EXTRA[@]}"
+          if [ -f "$DATA_SEED" ]; then
+            echo "Final Data seed digest:"
+            shasum -a 256 "$DATA_SEED"
+          fi
+          grep -H 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID=' "out/nt01/macos-27.3-26C5035r/$CFG_DIR/.config" || true
           DTB_ARG=()
           if [ -f ../uefi-nt01/Resources/DTBs/nt01.dtb ]; then
             DTB_ARG=(--dtb ../uefi-nt01/Resources/DTBs/nt01.dtb)
@@ -426,6 +453,15 @@ jobs:
             ${{ steps.cfg.outputs.work }}/tree/build/mesa-compiler-host
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-v2-work
             ${{ steps.cfg.outputs.work }}/tree/build/native-metal-air-seed-macos27
+
+      - name: Save persistent macOS Data seed cache
+        if: inputs.mode == 'full' && steps.data-seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: nt01-data-seed-v1-macos-27.3-26C5035r-108g
+          path: |
+            ${{ steps.cfg.outputs.work }}/runtime/data.dbr
+            ${{ steps.cfg.outputs.work }}/runtime/inputs.json
 
       - name: Cleanup proprietary inputs
         if: always()

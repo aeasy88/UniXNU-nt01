@@ -233,6 +233,43 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('nt01_touch_diag_dump', touch)
         self.assertIn('NT01 TOUCH DIAG', touch)
         self.assertIn('native_touch_loop_count', touch)
+        self.assertIn('native_touch_bad_sum', touch)
+        self.assertIn('nt01_touch_diag', touch)
+        self.assertLess(touch.index('#include <sys/sysctl.h>'), touch.index('#include <kern/thread.h>'))
+
+        nvt = (PKG / 'Nt01Novatek.c').read_text(encoding='utf-8')
+        self.assertIn('uint8_t zero = 0u;', nvt)
+        self.assertNotIn('zeros[7]', nvt)
+        self.assertIn('chip->event_buf = NT01_NVT_EVENT_BUF;', nvt)
+        self.assertIn('const uint32_t target_buf = (attempt == 1u) ? alt_buf : primary_buf;', nvt)
+        self.assertNotIn('alt_buf + NT01_NVT_EVENT_RESET_COMP', nvt)
+
+        # Test 17: open-source UEFI SPMI button driver wired outside NT01_VENDOR_HW.
+        key_inf = REPO / 'firmware/Platforms/ZTE/nt01Pkg/Drivers/Nt01KeyInputDxe/Nt01KeyInputDxe.inf'
+        key_c = REPO / 'firmware/Platforms/ZTE/nt01Pkg/Drivers/Nt01KeyInputDxe/Nt01KeyInputDxe.c'
+        self.assertTrue(key_inf.is_file())
+        self.assertTrue(key_c.is_file())
+        key_src = key_c.read_text(encoding='utf-8')
+        for tok in (
+            '0x0C400000ULL', '0x0C440000ULL', '0x013U', '0x18DU',
+            'gEfiSimpleTextInProtocolGuid', 'gEfiConsoleInDeviceGuid',
+            'gEfiEventExitBootServicesGuid', 'SCAN_UP', 'SCAN_DOWN', 'CHAR_CARRIAGE_RETURN',
+        ):
+            self.assertIn(tok, key_src)
+        for fw_file in (
+            'firmware/Platforms/ZTE/nt01Pkg/nt01.dsc',
+            'firmware/Platforms/ZTE/nt01Pkg/Include/DXE.inc',
+            'firmware/Platforms/ZTE/nt01Pkg/Include/APRIORI.inc',
+        ):
+            self.assertIn('nt01Pkg/Drivers/Nt01KeyInputDxe/Nt01KeyInputDxe.inf',
+                          (REPO / fw_file).read_text(encoding='utf-8'), fw_file)
+
+        # Test 17: persistent macOS Data seed cache in CI workflow.
+        wf = (REPO / '.github/workflows/build-macos.yml').read_text(encoding='utf-8')
+        self.assertIn('nt01-data-seed-v1-macos-27.3-26C5035r-108g', wf)
+        self.assertIn('Restore persistent macOS Data seed cache', wf)
+        self.assertIn('Save persistent macOS Data seed cache', wf)
+        self.assertIn('elif [ "$INIT_DATA" = "true" ]; then', wf)
 
         btns = (PKG / 'Nt01Buttons.cpp').read_text(encoding='utf-8')
         self.assertNotIn('armcpu_spi_attach', btns)
