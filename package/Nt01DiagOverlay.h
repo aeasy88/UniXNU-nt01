@@ -9,7 +9,13 @@
 extern "C" {
 #endif
 
+#define NT01_DIAG_HUD_X0 48u
+#define NT01_DIAG_HUD_Y0 64u
+#define NT01_DIAG_HUD_W  1400u
+#define NT01_DIAG_HUD_H  88u
+
 extern volatile uint32_t nt01_diag_overlay_enabled;
+extern volatile uint32_t nt01_diag_overlay_swap_gen;
 
 void nt01_diag_overlay_toggle(void);
 void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]);

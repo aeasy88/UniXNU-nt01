@@ -53,7 +53,9 @@ extern "C" void nt01_backlight_probe(void);
 extern "C" {
 extern volatile uint32_t native_legacy_panel_off;
 extern volatile uint32_t nt01_diag_overlay_enabled;
+extern volatile uint32_t nt01_diag_overlay_swap_gen;
 bool nt01_backlight_is_blanked(void);
+IOReturn nt01_legacy_display_set_sleep(IOService *display, bool sleep);
 void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
                               uint32_t physW, uint32_t physH, unsigned rot);
 volatile uint32_t nt01_display_sleep_state;
@@ -62,6 +64,7 @@ volatile uint32_t nt01_display_sleep_reqs;
 
 namespace {
 IOLock *gDisplaySleepLock;
+IOLock *gGccVoteLock;
 IOService *pendingLegacyDisplay;
 IOService *activeGOPPresenter;
 IOService *activeGOPNub;
@@ -418,6 +421,7 @@ void native_legacy_display_probe(void) {
 
 void native_legacy_display_late_probe(void) {
     if (!gDisplaySleepLock) gDisplaySleepLock = IOLockAlloc();
+    if (!gGccVoteLock) gGccVoteLock = IOLockAlloc();
     // Anchor built-in boot args object so the archive linker overrides XNU's weak empty default.
     (void)nt01_builtin_boot_args_anchor();
     // Install clean PSCI shutdown/restart + SDAM fastboot sysctl and keep Gunyah watchdog alive.
@@ -564,6 +568,14 @@ void native_legacy_display_late_probe(void) {
     native_legacy_display_checkpoint();
 }
 
+void nt01_gcc_vote_lock(void) {
+    if (gGccVoteLock) IOLockLock(gGccVoteLock);
+}
+
+void nt01_gcc_vote_unlock(void) {
+    if (gGccVoteLock) IOLockUnlock(gGccVoteLock);
+}
+
 bool nt01_display_is_asleep(void) {
     return (__atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) ||
            nt01_backlight_is_blanked() ||
@@ -575,9 +587,11 @@ void nt01_display_sleep_request(bool sleep) {
     IOLockLock(gDisplaySleepLock);
     IOService *display = activeLegacyDisplay;
     if (display) {
-        (void)display->changePowerStateToPriv(sleep ? 0UL : 1UL);
-        __atomic_store_n(&nt01_display_sleep_state, sleep ? 1u : 0u, __ATOMIC_RELEASE);
-        nt01_display_sleep_reqs = nt01_display_sleep_reqs + 1u;
+        const IOReturn rc = nt01_legacy_display_set_sleep(display, sleep);
+        if (rc == kIOReturnSuccess) {
+            __atomic_store_n(&nt01_display_sleep_state, sleep ? 1u : 0u, __ATOMIC_RELEASE);
+            nt01_display_sleep_reqs = nt01_display_sleep_reqs + 1u;
+        }
     }
     IOLockUnlock(gDisplaySleepLock);
     if (!sleep) {
@@ -591,6 +605,12 @@ void nt01_diag_overlay_refresh_static(void) {
     if (!__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) ||
         !native_legacy_gop_virtual || !native_legacy_gop_bytes ||
         nt01_display_is_asleep()) {
+        return;
+    }
+    static uint32_t lastSwapGen = 0u;
+    const uint32_t curGen = __atomic_load_n(&nt01_diag_overlay_swap_gen, __ATOMIC_ACQUIRE);
+    if (curGen != lastSwapGen) {
+        lastSwapGen = curGen;
         return;
     }
     PE_Video video = {};

@@ -189,7 +189,7 @@ void buttonsThread(void *, wait_result_t) {
             }
         }
 
-        if ((static_cast<uint32_t>(native_buttons_stats[1]) % 5u) == 0u &&
+        if ((static_cast<uint32_t>(native_buttons_stats[1]) % 10u) == 0u &&
             __atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) != 0u) {
             nt01_diag_overlay_refresh_static();
         }
