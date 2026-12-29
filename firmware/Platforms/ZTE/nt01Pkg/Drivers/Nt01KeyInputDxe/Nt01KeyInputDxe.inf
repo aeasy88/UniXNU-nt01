@@ -28,7 +28,6 @@
   BaseMemoryLib
   DebugLib
   IoLib
-  MemoryAllocationLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
 
@@ -39,7 +38,7 @@
 [Protocols]
   gEfiDevicePathProtocolGuid
   gEfiSimpleTextInProtocolGuid
-  gEfiSimpleTextInExProtocolGuid
+  gEfiSimpleTextInputExProtocolGuid
 
 [Depex]
   TRUE

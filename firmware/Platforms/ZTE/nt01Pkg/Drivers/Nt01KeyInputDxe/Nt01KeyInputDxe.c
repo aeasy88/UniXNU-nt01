@@ -11,6 +11,7 @@
 **/
 
 #include <Uefi.h>
+#include <Guid/ConsoleInDevice.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/SimpleTextInEx.h>
@@ -591,7 +592,7 @@ Nt01KeyInputDxeEntry (
                   &mKeyInputDevicePath,
                   &gEfiSimpleTextInProtocolGuid,
                   &mTextIn,
-                  &gEfiSimpleTextInExProtocolGuid,
+                  &gEfiSimpleTextInputExProtocolGuid,
                   &mTextInEx,
                   &gEfiConsoleInDeviceGuid,
                   NULL,
