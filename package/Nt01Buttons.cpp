@@ -10,6 +10,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "Nt01Hardware.h"
 #include "Nt01Spmi.h"
@@ -22,6 +23,7 @@ void nt01_display_sleep_request(bool sleep);
 extern volatile uint32_t nt01_diag_overlay_enabled;
 void nt01_diag_overlay_toggle(void);
 void nt01_diag_overlay_refresh_static(void);
+void nt01_interaction_hint(uint64_t now);
 }
 
 namespace {
@@ -177,6 +179,7 @@ void buttonsThread(void *, wait_result_t) {
         if (mask != lastMask) {
             lastMask = mask;
             native_buttons_stats[3] = static_cast<int32_t>(mask);
+            if (mask != 0u) nt01_interaction_hint(mach_absolute_time());
         }
 
         const uint32_t volMask = bothVol ? 0u : (mask & (kReportVolUp | kReportVolDown));

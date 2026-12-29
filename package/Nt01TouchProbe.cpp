@@ -39,6 +39,7 @@
 #include "Nt01TouchBoard.h"
 #include "Nt01HidSlots.h"
 #include "Nt01DiagOverlay.h"
+#include "Nt01Thermal.h"
 
 extern "C" {
 #include "Nt01GeniSpi.h"
@@ -54,6 +55,9 @@ extern volatile uint32_t nt01_display_sleep_state;
 extern bool nt01_display_is_asleep(void);
 extern void nt01_gcc_vote_lock(void);
 extern void nt01_gcc_vote_unlock(void);
+extern void nt01_interaction_hint(uint64_t now);
+extern volatile uint32_t nt01_cpufreq_voted_mhz[NT01_EPSS_DOMAIN_COUNT];
+extern int32_t nt01_thermal_cpu_max_deci_c(void);
 
 volatile uint32_t native_touch_stage_req;
 volatile uint32_t native_touch_stage_done;
@@ -87,6 +91,8 @@ constexpr uint16_t kMetaClassBaseDiv = 0xcda1u;
 constexpr uint32_t kTlmmGpioStride = 0x1000u;
 constexpr uint32_t kTlmmMuxShift = 2u;
 constexpr uint16_t kHidVendorId = 0x19D2u;  // ZTE / nubia
+constexpr size_t kTouchEventReadBytes = NT01_NVT_PEN_OFFSET + NT01_NVT_PEN_LEN;
+static_assert(kTouchEventReadBytes <= NT01_NVT_POINT_REPORT_BYTES, "touch read size");
 
 enum HidKind {
     kHidTouch = 0,
@@ -104,11 +110,24 @@ struct HidDeviceSlot {
     IOService *dev;
     IOWorkLoop *loop;
     uint64_t *vtable;
+    IOBufferMemoryDescriptor *reportBuf;
+    uint8_t *reportPtr;
+    unsigned reportCap;
     const char *transport;
     const char *product;
     uint32_t pid;
     bool ready;
 };
+
+unsigned reportBytesForKind(HidKind kind) {
+    switch (kind) {
+        case kHidTouch: return NT01_HID_TOUCH_BYTES;
+        case kHidPen: return NT01_HID_PEN_BYTES;
+        case kHidPointer: return NT01_HID_POINTER_BYTES;
+        case kHidConsumer: return NT01_HID_CONSUMER_BYTES;
+    }
+    return 0u;
+}
 
 bool mapRegion(uint64_t pa, uint64_t size, Region &out, bool writable = true) {
     IODeviceMemory *mem = IODeviceMemory::withRange(pa, size);
@@ -244,7 +263,7 @@ inline void gpioSpiHalfPeriod(void) {
     __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(start));
     do {
         __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now));
-    } while ((now - start) < 8ull);
+    } while ((now - start) < 5ull);
 }
 
 // Vote SM8650 QUP1 SE4 clocks (GCC + 0x52008) and verify all 5 CBCR branches unhalt BEFORE touching 0x00a90000.
@@ -565,26 +584,40 @@ typedef IOReturn (*HidHandleReportFn)(IOService *, IOMemoryDescriptor *, uint32_
 
 struct SubmitReportCtx {
     HidDeviceSlot *slot;
-    IOBufferMemoryDescriptor *buf;
+    const uint8_t *bytes;
+    unsigned len;
+    IOBufferMemoryDescriptor *tempBuf;
 };
 
 IOReturn submitReportAction(OSObject *, void *arg0, void *, void *, void *) {
     SubmitReportCtx *ctx = static_cast<SubmitReportCtx *>(arg0);
-    if (!ctx || !ctx->slot || !ctx->slot->dev || !ctx->slot->vtable || !ctx->buf) return kIOReturnBadArgument;
+    if (!ctx || !ctx->slot || !ctx->slot->dev || !ctx->slot->vtable) return kIOReturnBadArgument;
+    IOBufferMemoryDescriptor *buf = ctx->tempBuf;
+    if (!buf) {
+        if (!ctx->slot->reportBuf || !ctx->slot->reportPtr || !ctx->bytes || ctx->len != ctx->slot->reportCap) {
+            return kIOReturnBadArgument;
+        }
+        memcpy(ctx->slot->reportPtr, ctx->bytes, ctx->len);
+        buf = ctx->slot->reportBuf;
+    }
     const unsigned vslot = NT01_HID_SLOT_HANDLE_REPORT;
     void *fn = ptrauth_auth_and_resign(
         reinterpret_cast<void *>(ctx->slot->vtable[vslot]), ptrauth_key_function_pointer,
         ptrauth_blend_discriminator(&ctx->slot->vtable[vslot], nt01_hid_slot_diversity[vslot]),
         ptrauth_key_function_pointer, 0);
     if (!fn) return kIOReturnNotPermitted;
-    return reinterpret_cast<HidHandleReportFn>(fn)(ctx->slot->dev, ctx->buf, 0u, 0u);
+    return reinterpret_cast<HidHandleReportFn>(fn)(ctx->slot->dev, buf, 0u, 0u);
 }
 
 IOReturn submitReport(HidDeviceSlot &slot, const uint8_t *bytes, unsigned len) {
     if (!slot.dev || !slot.loop || !slot.vtable || !slot.ready || !bytes || len == 0u) return kIOReturnBadArgument;
+    if (slot.reportBuf && slot.reportPtr && len == slot.reportCap) {
+        SubmitReportCtx ctx = {&slot, bytes, len, nullptr};
+        return slot.loop->runAction(&submitReportAction, slot.dev, &ctx);
+    }
     IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::withBytes(bytes, len, kIODirectionNone);
     if (!buf) return kIOReturnNoMemory;
-    SubmitReportCtx ctx = {&slot, buf};
+    SubmitReportCtx ctx = {&slot, bytes, len, buf};
     const IOReturn rc = slot.loop->runAction(&submitReportAction, slot.dev, &ctx);
     buf->release();
     return rc;
@@ -633,6 +666,9 @@ bool createAndStartHidDevice(HidDeviceSlot &slot, const char *product, const cha
     slot.dev = dev;
     slot.loop = loop;
     slot.vtable = nullptr;
+    slot.reportBuf = nullptr;
+    slot.reportPtr = nullptr;
+    slot.reportCap = 0u;
     slot.transport = transport;
     slot.product = product;
     slot.pid = pid;
@@ -690,6 +726,15 @@ bool createAndStartHidDevice(HidDeviceSlot &slot, const char *product, const cha
         loop->release();
         dev->release();
         return false;
+    }
+    const unsigned cap = reportBytesForKind(kind);
+    if (cap > 0u) {
+        if (IOBufferMemoryDescriptor *rb = IOBufferMemoryDescriptor::withCapacity(cap, kIODirectionNone)) {
+            rb->setLength(cap);
+            slot.reportBuf = rb;
+            slot.reportPtr = static_cast<uint8_t *>(rb->getBytesNoCopy());
+            slot.reportCap = cap;
+        }
     }
     dev->registerService();
     IOLog("NT01 HID: %s registered on %s\n", product, gHidResource->getName());
@@ -935,6 +980,15 @@ void registerTouchDiagSysctl(void) {
     sysctl_register_oid(&gTouchDiagOid);
 }
 
+bool touchFirmwareHealthy(void);
+
+bool consumeIrqEdge(void) {
+    if ((mmioRd32(gIrqPin, 12u) & 1u) == 0u) return false;
+    mmioWr32(gIrqPin, 12u, 0u);
+    gTouchIrqLatchedCount = gTouchIrqLatchedCount + 1u;
+    return true;
+}
+
 bool ensureRunningFirmware(bool allowDownload, bool forceReload) {
     struct nt01_nvt_fw_info info = {};
     const uint32_t altBuf = (gChip.event_buf == NT01_NVT_EVENT_BUF_CASCADE)
@@ -945,6 +999,11 @@ bool ensureRunningFirmware(bool allowDownload, bool forceReload) {
         if (!running && nt01_nvt_read_fw_info(&gChip, altBuf, &info) == NT01_NVT_OK) {
             gChip.event_buf = altBuf;
             running = true;
+        }
+        if (running && !touchFirmwareHealthy()) {
+            (void)nt01_nvt_write_byte(&gChip, NT01_NVT_SWRST_SIF, 0xAAu);
+            IOSleep(15);
+            running = false;
         }
     }
     if (!running && allowDownload && nt01_novatek_fw_size >= NT01_TOUCH_FW_SIZE) {
@@ -1226,9 +1285,10 @@ void touchWorker(void *, wait_result_t) {
     unsigned watchdogStreak = 0u;
     unsigned consecReadErr = 0u;
     unsigned idleSkips = 0u;
+    unsigned activeWaitMs = 0u;
     bool displayAsleep = nt01_display_is_asleep();
     bool wasIrqHigh = gIrqPin.va ? ((mmioRd32(gIrqPin, 4u) & 1u) != 0u) : true;
-    uint8_t reportBuf[NT01_NVT_POINT_REPORT_BYTES] = {};
+    uint8_t reportBuf[kTouchEventReadBytes] = {};
     struct nt01_nvt_point rawPoints[NT01_NVT_MAX_CONTACTS];
 
     native_touch_step = 5u;
@@ -1260,6 +1320,7 @@ void touchWorker(void *, wait_result_t) {
             watchdogStreak = 0u;
             consecReadErr = 0u;
             idleSkips = 0u;
+            activeWaitMs = 0u;
             if (!asleep) {
                 IOSleep(50);
                 setupIrqPin();
@@ -1284,38 +1345,48 @@ void touchWorker(void *, wait_result_t) {
         // a real falling-edge RAW_STATUS event so idle polling does not spam SPI or trip WDT 0xFD.
         bool trigger = false;
         if (gIrqEdgeCapture) {
-            if ((mmioRd32(gIrqPin, 12u) & 1u) != 0u) {
-                mmioWr32(gIrqPin, 12u, 0u);
-                gTouchIrqLatchedCount = gTouchIrqLatchedCount + 1u;
-                trigger = true;
+            trigger = consumeIrqEdge();
+            if (!trigger && prevCount == 0u && !penActive) {
+                IOSleep(2);
+                trigger = consumeIrqEdge();
+                if (!trigger) {
+                    native_touch_irq_skip = native_touch_irq_skip + 1u;
+                    if (++idleSkips >= 1000u) {
+                        idleSkips = 0u;
+                        if (!touchFirmwareHealthy()) {
+                            recoverTouchController("idle-health");
+                        }
+                    }
+                    continue;
+                }
+            } else if (!trigger) {
+                IOSleep(1);
+                trigger = consumeIrqEdge();
+                if (!trigger) {
+                    if (++activeWaitMs < 20u) continue;
+                    activeWaitMs = 0u;
+                }
             }
+            if (trigger) activeWaitMs = 0u;
         } else {
             const bool curHigh = (mmioRd32(gIrqPin, 4u) & 1u) != 0u;
             trigger = (wasIrqHigh && !curHigh);
             wasIrqHigh = curHigh;
-        }
-        if (!trigger && prevCount == 0u && !penActive) {
-            IOSleep(5);
-            if (gIrqEdgeCapture) {
-                if ((mmioRd32(gIrqPin, 12u) & 1u) != 0u) {
-                    mmioWr32(gIrqPin, 12u, 0u);
-                    gTouchIrqLatchedCount = gTouchIrqLatchedCount + 1u;
-                    trigger = true;
-                }
-            } else {
-                const bool curHigh = (mmioRd32(gIrqPin, 4u) & 1u) != 0u;
-                trigger = (wasIrqHigh && !curHigh);
-                wasIrqHigh = curHigh;
-            }
-            if (!trigger) {
-                native_touch_irq_skip = native_touch_irq_skip + 1u;
-                if (++idleSkips >= 400u) {
-                    idleSkips = 0u;
-                    if (!touchFirmwareHealthy()) {
-                        recoverTouchController("idle-health");
+            if (!trigger && prevCount == 0u && !penActive) {
+                IOSleep(2);
+                const bool nextHigh = (mmioRd32(gIrqPin, 4u) & 1u) != 0u;
+                trigger = (wasIrqHigh && !nextHigh);
+                wasIrqHigh = nextHigh;
+                if (!trigger) {
+                    native_touch_irq_skip = native_touch_irq_skip + 1u;
+                    if (++idleSkips >= 1000u) {
+                        idleSkips = 0u;
+                        if (!touchFirmwareHealthy()) {
+                            recoverTouchController("idle-health");
+                        }
                     }
+                    continue;
                 }
-                continue;
             }
         }
         idleSkips = 0u;
@@ -1356,6 +1427,9 @@ void touchWorker(void *, wait_result_t) {
         if (sum != 0u) native_touch_bad_sum = native_touch_bad_sum + 1u;
         watchdogStreak = 0u;
         native_touch_valid = native_touch_valid + 1u;
+        if (count > 0 || prevCount > 0u || penActive) {
+            nt01_interaction_hint(mach_absolute_time());
+        }
         if (count > 0) {
             native_touch_contacts = native_touch_contacts + static_cast<uint32_t>(count);
             tickleUserActivity(gTouchSlot.dev);
@@ -1381,6 +1455,7 @@ void touchWorker(void *, wait_result_t) {
                                         penPkt, sizeof(penPkt)) == sizeof(penPkt)) {
                     (void)submitReport(gPenSlot, penPkt, sizeof(penPkt));
                     penActive = true;
+                    nt01_interaction_hint(mach_absolute_time());
                     tickleUserActivity(gPenSlot.dev);
                 }
             } else if (penActive) {
@@ -1417,7 +1492,7 @@ void touchWorker(void *, wait_result_t) {
             }
         }
 
-        IOSleep((count > 0 || penActive) ? 4 : 8);
+        if (!gIrqEdgeCapture) IOSleep((count > 0 || penActive) ? 2 : 4);
     }
 }
 
@@ -1428,8 +1503,10 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
     const unsigned irq = gIrqPin.va ? (mmioRd32(gIrqPin, 4u) & 1u) : 9u;
     const uint32_t cl = __atomic_load_n(&gTouchHidChildren, __ATOMIC_ACQUIRE);
     const uint32_t lat = __atomic_load_n(&gTouchIrqLatchedCount, __ATOMIC_ACQUIRE);
+    const int32_t cpuDc = nt01_thermal_cpu_max_deci_c();
+    const int cpuC = (cpuDc == NT01_TEMP_NONE_DC) ? -1 : static_cast<int>(cpuDc / 10);
     snprintf(l1, 128,
-             "T19 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
+             "T20 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
              static_cast<unsigned>(native_touch_step), static_cast<int>(native_touch_error),
              static_cast<unsigned>(nt01_touch_spi_mode), gGeniFuseDisabled,
              gChip.id[0], gChip.id[1], gChip.id[2], gChip.id[3], gChip.id[4], gChip.id[5],
@@ -1446,7 +1523,7 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
              gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
              cl, static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y));
     snprintf(l3, 128,
-             "RAW=%02X%02X%02X%02X %02X%02X%02X%02X BL=%d/%d BTN=%X PWR=%d SLP=%u RC=%u HE=%u",
+             "RAW=%02X%02X%02X%02X %02X%02X%02X%02X BL=%d/%d BTN=%X PWR=%d SLP=%u RC=%u HE=%u CPU=%u/%u T=%d",
              gLastRawPkt[0], gLastRawPkt[1], gLastRawPkt[2], gLastRawPkt[3],
              gLastRawPkt[4], gLastRawPkt[5], gLastRawPkt[6], gLastRawPkt[7],
              static_cast<int>(nt01_backlight_stats[0]), static_cast<int>(nt01_backlight_stats[11]),
@@ -1454,7 +1531,10 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
              static_cast<int>(native_buttons_stats[6]),
              static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_ACQUIRE)),
              static_cast<unsigned>(__atomic_load_n(&gTouchRecoveries, __ATOMIC_ACQUIRE)),
-             static_cast<unsigned>(__atomic_load_n(&gTouchHidErrors, __ATOMIC_ACQUIRE)));
+             static_cast<unsigned>(__atomic_load_n(&gTouchHidErrors, __ATOMIC_ACQUIRE)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[2], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[3], __ATOMIC_RELAXED)),
+             cpuC);
 }
 
 extern "C" void nt01_touch_diag_dump(void) {

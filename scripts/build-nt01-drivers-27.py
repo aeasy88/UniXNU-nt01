@@ -177,6 +177,7 @@ void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbSt
                               uint32_t physW, uint32_t physH, unsigned rot);
 }
 static volatile uint32_t gNt01UserSleep = 0u;
+static bool gNt01LastHudOn = false;
 static inline bool nt01HudRect(uint32_t logW, uint32_t logH,
                                uint32_t *hx0, uint32_t *hy0, uint32_t *hx1, uint32_t *hy1) {
     if (!__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) || logW <= 64u || logH <= 80u) return false;
@@ -205,19 +206,41 @@ static inline bool nt01RotFenceReady() {
     return false;
 }
 static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
-                                const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot) {
+                                const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot,
+                                void *shadow,bool shadowValid,uint64_t *storedBytes) {
     if((rot!=1u && rot!=3u) || physW!=logH || physH!=logW || !physW || !physH ||
        dstStride<uint64_t(physW)*4 || srcStride<uint64_t(logW)*4 ||
        dstStride*(physH-1)+uint64_t(physW)*4>dstLength || srcStride*(logH-1)+uint64_t(logW)*4>srcLength)return false;
     uint32_t hx0=0u,hy0=0u,hx1=0u,hy1=0u;
     const bool hudOn=nt01HudRect(logW,logH,&hx0,&hy0,&hx1,&hy1);
+    if(hudOn!=gNt01LastHudOn){shadowValid=false;gNt01LastHudOn=hudOn;}
     const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
+    uint8_t *shBytes=static_cast<uint8_t *>(shadow);
+    const uint64_t shStride=uint64_t(logW)*4ull;
+    uint64_t written=0ull;
     volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
-    uint32_t tile[16][16];
+    alignas(8) uint32_t tile[16][16];
     for(uint32_t by=0;by<logH;by+=16u) {
         const uint32_t th=(logH-by<16u)?(logH-by):16u;
         for(uint32_t bx=0;bx<logW;bx+=16u) {
             const uint32_t tw=(logW-bx<16u)?(logW-bx):16u;
+            const size_t rowBytes=size_t(tw)*4u;
+            if(shBytes && shadowValid) {
+                bool dirty=false;
+                for(uint32_t sy=0;sy<th;++sy) {
+                    if(memcmp(srcBytes+srcStride*(by+sy)+uint64_t(bx)*4ull,
+                              shBytes+shStride*(by+sy)+uint64_t(bx)*4ull,rowBytes)!=0) {
+                        dirty=true;break;
+                    }
+                }
+                if(!dirty)continue;
+            }
+            if(shBytes) {
+                for(uint32_t sy=0;sy<th;++sy) {
+                    memcpy(shBytes+shStride*(by+sy)+uint64_t(bx)*4ull,
+                           srcBytes+srcStride*(by+sy)+uint64_t(bx)*4ull,rowBytes);
+                }
+            }
             const bool tileHitsHud=hudOn && bx<hx1 && (bx+tw)>hx0 && by<hy1 && (by+th)>hy0;
             if(rot==1u) {
                 for(uint32_t sy=0;sy<th;++sy) {
@@ -228,7 +251,11 @@ static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t d
                 const uint32_t px0=physW-by-th;
                 for(uint32_t sx=0;sx<tw;++sx) {
                     volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(bx+sx))+px0;
-                    if(!tileHitsHud) {
+                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
+                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
+                    } else if(!tileHitsHud) {
                         for(uint32_t i=0;i<th;++i)outRow[i]=tile[sx][i];
                     } else {
                         const uint32_t lx=bx+sx;
@@ -246,7 +273,11 @@ static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t d
                 }
                 for(uint32_t sx=0;sx<tw;++sx) {
                     volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(physH-1u-(bx+sx)))+by;
-                    if(!tileHitsHud) {
+                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
+                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
+                    } else if(!tileHitsHud) {
                         for(uint32_t sy=0;sy<th;++sy)outRow[sy]=tile[sx][sy];
                     } else {
                         const uint32_t lx=bx+sx;
@@ -258,9 +289,11 @@ static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t d
                     }
                 }
             }
+            written+=uint64_t(tw)*th*4ull;
         }
     }
     if(hudOn){nt01_diag_overlay_render(dst,dstLength,dstStride,physW,physH,rot);__atomic_fetch_add(&nt01_diag_overlay_swap_gen,1u,__ATOMIC_RELEASE);}
+    if(storedBytes)*storedBytes=written;
     return true;
 }
 static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
@@ -273,7 +306,7 @@ static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t d
     const bool hudOn=nt01HudRect(logW,logH,&hx0,&hy0,&hx1,&hy1);
     const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
     volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
-    uint32_t tile[16][16];
+    alignas(8) uint32_t tile[16][16];
     for(uint32_t by=0;by<logH;by+=16u) {
         const uint32_t th=(logH-by<16u)?(logH-by):16u;
         for(uint32_t bx=0;bx<logW;bx+=16u) {
@@ -293,7 +326,11 @@ static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t d
                 const uint32_t px0=physW-by-th;
                 for(uint32_t sx=0;sx<tw;++sx) {
                     volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(bx+sx))+px0;
-                    if(!tileHitsHud) {
+                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
+                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
+                    } else if(!tileHitsHud) {
                         for(uint32_t i=0;i<th;++i)outRow[i]=tile[sx][i];
                     } else {
                         const uint32_t lx=bx+sx;
@@ -316,7 +353,11 @@ static bool nt01CopyRotatedHalf(volatile void *dst,uint64_t dstLength,uint64_t d
                 }
                 for(uint32_t sx=0;sx<tw;++sx) {
                     volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(physH-1u-(bx+sx)))+by;
-                    if(!tileHitsHud) {
+                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
+                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
+                    } else if(!tileHitsHud) {
                         for(uint32_t sy=0;sy<th;++sy)outRow[sy]=tile[sx][sy];
                     } else {
                         const uint32_t lx=bx+sx;
@@ -534,15 +575,26 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            if(!native_legacy_prepare_scanout()) {\n'
         '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;\n'
         '            }\n'
+        '            static int rotDiffOff=-1;\n'
+        '            if(rotDiffOff<0){unsigned v=1u;PE_parse_boot_argn("fb-rot-diff",&v,sizeof(v));rotDiffOff=(v==0u)?1:0;}\n'
+        '            const uint64_t need=uint64_t(width)*height*4ull;\n'
+        '            if(!rotDiffOff && !shadow && need<=(64ull<<20)) {\n'
+        '                shadow=IOMallocAligned(static_cast<vm_size_t>(need),16384);\n'
+        '                if(shadow){shadowBytes=need;shadowValid=false;}\n'
+        '            }\n'
+        '            void *useShadow=(!rotDiffOff && shadow && shadowBytes>=need)?shadow:nullptr;\n'
+        '            uint64_t rotStored=length;\n'
         '            uint64_t copyStart;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyStart));\n'
         '            if(!nt01CopyRotatedBgra(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
         '                bootMapping->getLength(),video.v_rowBytes,uint32_t(video.v_width),uint32_t(video.v_height),\n'
-        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height,rot)) {\n'
+        '                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height,rot,\n'
+        '                useShadow,shadowValid,&rotStored)) {\n'
         '                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;\n'
         '            }\n'
         '            __asm__ volatile("dsb sy" ::: "memory");\n'
-        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
-        '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n'
+        '            nt01_backlight_on_frame_presented();\n'
+        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,rotStored);}\n'
+        '            shadowValid=(useShadow!=nullptr);OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n'
         '            native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n'
         '            finishTransfer(request,false,mach_absolute_time());\n'
         '            return;\n'
@@ -580,17 +632,6 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
         '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);',
         'kickOnce half backlight wake',
-    )
-
-    replace_once(
-        '            __asm__ volatile("dsb sy" ::: "memory");\n'
-        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
-        '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);',
-        '            __asm__ volatile("dsb sy" ::: "memory");\n'
-        '            nt01_backlight_on_frame_presented();\n'
-        '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
-        '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);',
-        'kickOnce full bgra backlight wake',
     )
 
     replace_once(
@@ -648,11 +689,13 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '                    uint32_t(blank.v_width),uint32_t(blank.v_height),0xff000000U);\n'
         '                __asm__ volatile("dsb sy" ::: "memory");\n'
         '            }\n'
+        '            self->shadowValid=false;\n'
         '            OriginalLegacyStateRequest st={0,0,0,0,1,{}};\n'
         '            return self->applyStateRequest(&st,false);\n'
         '        }\n'
         '        __atomic_store_n(&gNt01UserSleep,0u,__ATOMIC_RELEASE);\n'
         '        gPanelBlanked=false;\n'
+        '        self->shadowValid=false;\n'
         '        __atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);\n'
         '        OriginalLegacyStateRequest st={0,1,0,1,1,{}};\n'
         '        const IOReturn rc=self->applyStateRequest(&st,false);\n'

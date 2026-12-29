@@ -183,6 +183,8 @@ timeout = 3
 # pointer (opt-in via nt01-touch-pointer=1); Test 16e enables live -v diagnostics,
 # removes unverified GPIO 161 reset per DTBO[15], and guards rotated GPU-fence
 # waits behind live Adreno fence publication.
+# Test 20 enables cpufreq=4, thermal=1, rotated dirty-tile 64-bit scanout,
+# low-latency touch + CPU interaction boost, and one-shot boot wake.
 kernel_args = [
   "serial=3",
   "debug=0x14e",
@@ -230,6 +232,8 @@ kernel_args = [
   "buttons=1",
   "usb=2",
   "battery=1",
+  "cpufreq=4",
+  "thermal=1",
   "native-source-storage=1",
   "native-ufs-root=1",
   "root-partition=unixnu",

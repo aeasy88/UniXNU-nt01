@@ -58,8 +58,11 @@ bool nt01_backlight_is_blanked(void);
 IOReturn nt01_legacy_display_set_sleep(IOService *display, bool sleep);
 void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
                               uint32_t physW, uint32_t physH, unsigned rot);
-volatile uint32_t nt01_display_sleep_state;
-volatile uint32_t nt01_display_sleep_reqs;
+extern volatile uint32_t nt01_display_sleep_state;
+extern volatile uint32_t nt01_display_sleep_reqs;
+extern volatile uint32_t native_legacy_frame_count;
+bool nt01_display_is_asleep(void);
+void nt01_display_sleep_request(bool sleep);
 }
 
 namespace {
@@ -73,6 +76,32 @@ IOService *activeLegacyDisplay;
 IORegistryEntry *unitScaleChosen;
 bool unitScaleAdded;
 bool unitRotationAdded;
+volatile uint32_t gBootWakeStarted = 0u;
+volatile uint32_t gUserSleepRequested = 0u;
+
+void bootWakeWorker(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "nt01-boot-wake");
+    IOSleep(1500);
+    if (__atomic_load_n(&gUserSleepRequested, __ATOMIC_ACQUIRE) == 0u) {
+        if (nt01_display_is_asleep()) {
+            nt01_display_sleep_request(false);
+        } else if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+            root->requestUserActive(activeLegacyDisplay ? activeLegacyDisplay : IOService::getPlatform(),
+                                    "nt01-boot-wake");
+        }
+    }
+    IOSleep(2500);
+    if (__atomic_load_n(&gUserSleepRequested, __ATOMIC_ACQUIRE) == 0u &&
+        (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) == 0u || nt01_display_is_asleep())) {
+        if (nt01_display_is_asleep()) {
+            nt01_display_sleep_request(false);
+        } else if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+            root->requestUserActive(activeLegacyDisplay ? activeLegacyDisplay : IOService::getPlatform(),
+                                    "nt01-boot-wake-2");
+        }
+    }
+    thread_terminate(current_thread());
+}
 
 uint64_t probeNowUs() {
     uint64_t ns = 0;
@@ -330,6 +359,13 @@ void native_legacy_client_observed(IOReturn status, IOUserClient *client) {
     native_legacy_client_object = reinterpret_cast<uintptr_t>(client);
     if (client) strlcpy(native_legacy_client_class, client->getMetaClass()->getClassName(), sizeof(native_legacy_client_class));
     native_legacy_client_checkpoint();
+    if (status == kIOReturnSuccess && client != nullptr &&
+        __atomic_exchange_n(&gBootWakeStarted, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        thread_t thread = nullptr;
+        if (kernel_thread_start(bootWakeWorker, nullptr, &thread) == KERN_SUCCESS) {
+            thread_deallocate(thread);
+        }
+    }
 }
 
 bool native_legacy_gop_mapping_observed(IOService *object, IOMemoryMap *mapping, uint32_t width, uint32_t height) {
@@ -583,6 +619,9 @@ bool nt01_display_is_asleep(void) {
 }
 
 void nt01_display_sleep_request(bool sleep) {
+    if (sleep) {
+        __atomic_store_n(&gUserSleepRequested, 1u, __ATOMIC_RELEASE);
+    }
     if (!gDisplaySleepLock) return;
     IOLockLock(gDisplaySleepLock);
     IOService *display = activeLegacyDisplay;
