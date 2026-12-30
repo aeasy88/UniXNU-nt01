@@ -41,7 +41,6 @@ NT01_C_SOURCES = [
     'Nt01DiagOverlay.c',
     'Nt01Aw882xx.c',
     'Nt01WcnPower.c',
-    'WifiFirmware.c',
     'FatVolume.c',
     'QcomMdt.c',
     'QcomSmem.c',
