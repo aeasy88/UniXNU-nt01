@@ -87,6 +87,11 @@ if join:
     (out / 'firmware' / 'join.txt').write_bytes(Path(join).read_bytes())
 macos = args.target == "macos27"
 supplicant_target = "macos" if macos else "ios"
+# The userspace build is also a clean-checkout path.  prepare-supplicant.py
+# verifies the pinned Ath12k/mac80211/cfg80211 trees with --check, so materialize
+# those trees and their generated headers before invoking build-supplicant.py.
+subprocess.run(["bash", str(component / "tools/fetch-sources.sh")], check=True)
+subprocess.run(["bash", str(component / "tools/prepare.sh")], check=True)
 subprocess.run([sys.executable, component / "tools/build-supplicant.py", "--target", supplicant_target], check=True)
 for name in ("bin", "etc/wifi", "daemons"):
     (out / name).mkdir(parents=True, exist_ok=True)
