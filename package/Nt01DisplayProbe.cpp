@@ -15,12 +15,14 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSerialize.h>
 #include <libkern/c++/OSString.h>
+#include <sys/sysctl.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
 #include <mach/mach_time.h>
 #include <string.h>
 #include "Nt01Hardware.h"
+#include "Nt01Thermal.h"
 
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
@@ -60,7 +62,22 @@ void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbSt
                               uint32_t physW, uint32_t physH, unsigned rot);
 volatile uint32_t nt01_display_sleep_state;
 volatile uint32_t nt01_display_sleep_reqs;
-extern volatile uint32_t native_legacy_frame_count;
+extern volatile uint32_t native_legacy_transfer_calls;
+extern volatile uint32_t nt01_gop_par_attr;
+extern volatile uint64_t nt01_flush_last_ticks;
+extern volatile uint64_t native_legacy_copy_last;
+extern volatile uint64_t native_legacy_copy_max;
+extern volatile uint64_t native_legacy_copy_n;
+extern volatile uint32_t nt01_copy_kb_last;
+extern volatile uint32_t nt01_copy_fmt_last;
+extern volatile uint32_t nt01_cpufreq_voted_mhz[NT01_EPSS_DOMAIN_COUNT];
+extern volatile uint32_t nt01_gpu_cur_level;
+extern volatile uint32_t nt01_gpu_cur_mhz;
+extern volatile uint32_t nt01_gpu_dcvs_changes;
+extern volatile uint32_t nt01_usb_stats[6];
+extern volatile int32_t native_buttons_stats[10];
+extern int32_t nt01_thermal_cpu_max_deci_c(void);
+extern int32_t nt01_thermal_gpu_deci_c(void);
 void nt01_hid_pulse_wake(void);
 bool nt01_display_is_asleep(void);
 void nt01_display_sleep_request(bool sleep);
@@ -69,6 +86,66 @@ void nt01_display_sleep_request(bool sleep);
 namespace {
 IOLock *gDisplaySleepLock;
 IOLock *gGccVoteLock;
+struct sysctl_oid gPerfDiagOid;
+int gPerfDiagSysctlRegistered;
+
+unsigned ticksToUs(uint64_t ticks) {
+    if (!ticks) return 0u;
+    uint64_t ns = 0ull;
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return static_cast<unsigned>((ns + 500ull) / 1000ull);
+}
+
+int perfDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    char buf[320];
+    const unsigned ma = __atomic_load_n(&nt01_gop_par_attr, __ATOMIC_RELAXED) & 0xffu;
+    const unsigned flUs = ticksToUs(__atomic_load_n(&nt01_flush_last_ticks, __ATOMIC_RELAXED));
+    const unsigned cpUs = ticksToUs(__atomic_load_n(&native_legacy_copy_last, __ATOMIC_RELAXED));
+    const unsigned maxUs = ticksToUs(__atomic_load_n(&native_legacy_copy_max, __ATOMIC_RELAXED));
+    const unsigned kb = __atomic_load_n(&nt01_copy_kb_last, __ATOMIC_RELAXED);
+    const unsigned fmt = __atomic_load_n(&nt01_copy_fmt_last, __ATOMIC_RELAXED);
+    const unsigned xfer = __atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_RELAXED);
+    const unsigned long long copyN = static_cast<unsigned long long>(__atomic_load_n(&native_legacy_copy_n, __ATOMIC_RELAXED));
+    const int32_t cpuDc = nt01_thermal_cpu_max_deci_c();
+    const int32_t gpuDc = nt01_thermal_gpu_deci_c();
+    const int cpuC = (cpuDc == NT01_TEMP_NONE_DC) ? -1 : static_cast<int>(cpuDc / 10);
+    const int gpuC = (gpuDc == NT01_TEMP_NONE_DC) ? -1 : static_cast<int>(gpuDc / 10);
+    snprintf(buf, sizeof(buf),
+             "MA=%02X FL=%uus CP=%uus MAX=%uus KB=%u FMT=%u XFER=%u COPYN=%llu "
+             "GPU=%uMHz(L%u,D%u) CPU=%u/%u/%u/%u T=%d/%d "
+             "USB=%u/%08X/%08X/%08X/%08X PWR=%d SLP=%u",
+             ma, flUs, cpUs, maxUs, kb, fmt, xfer, copyN,
+             static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_mhz, __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_level, __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_gpu_dcvs_changes, __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[0], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[1], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[2], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[3], __ATOMIC_RELAXED)),
+             cpuC, gpuC,
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[0], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[1], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[2], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[3], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[4], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&native_buttons_stats[6], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_RELAXED)));
+    return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
+}
+
+void registerPerfDiagSysctl(void) {
+    if (gPerfDiagSysctlRegistered) return;
+    gPerfDiagSysctlRegistered = 1;
+    gPerfDiagOid.oid_parent = &sysctl__kern_children;
+    gPerfDiagOid.oid_number = OID_AUTO;
+    gPerfDiagOid.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    gPerfDiagOid.oid_name = "nt01_perf_diag";
+    gPerfDiagOid.oid_handler = perfDiagSysctl;
+    gPerfDiagOid.oid_fmt = "A";
+    gPerfDiagOid.oid_descr = "NT01 display/CPU/GPU/USB performance telemetry";
+    gPerfDiagOid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gPerfDiagOid);
+}
 IOService *pendingLegacyDisplay;
 IOService *activeGOPPresenter;
 IOService *activeGOPNub;
@@ -88,7 +165,7 @@ bool bootWakeTryOnce(const char *tag, bool onlyIfStalled) {
         return false;
     }
     const bool asleep = nt01_display_is_asleep();
-    const bool stalled = (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) == 0u) || asleep;
+    const bool stalled = (__atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_ACQUIRE) == 0u) || asleep;
     if (onlyIfStalled && !stalled) {
         IOLockUnlock(gDisplaySleepLock);
         return true;
@@ -481,6 +558,7 @@ void native_legacy_display_probe(void) {
 void native_legacy_display_late_probe(void) {
     if (!gDisplaySleepLock) gDisplaySleepLock = IOLockAlloc();
     if (!gGccVoteLock) gGccVoteLock = IOLockAlloc();
+    registerPerfDiagSysctl();
     // Anchor built-in boot args object so the archive linker overrides XNU's weak empty default.
     (void)nt01_builtin_boot_args_anchor();
     // Install clean PSCI shutdown/restart + SDAM fastboot sysctl and keep Gunyah watchdog alive.

@@ -115,7 +115,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertNotIn('nt01-touch-pointer=1', board['payload']['kernel_args'])
         self.assertIn('backlight=1', board['payload']['kernel_args'])
         self.assertIn('buttons=1', board['payload']['kernel_args'])
-        self.assertIn('usb=2', board['payload']['kernel_args'])
+        self.assertIn('usb=3', board['payload']['kernel_args'])
         self.assertIn('cpufreq=4', board['payload']['kernel_args'])
         self.assertIn('thermal=1', board['payload']['kernel_args'])
         self.assertIn('aks-screen-lock=0', board['payload']['kernel_args'])
@@ -283,7 +283,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('nt01_interaction_hint', btns)
         self.assertIn('pwrReleaseStreak', btns)
         self.assertIn('pwrPressStreak', btns)
-        self.assertIn('native_legacy_frame_count', btns)
+        self.assertIn('native_legacy_transfer_calls', btns)
+        self.assertNotIn('native_legacy_frame_count', btns)
         self.assertNotIn('requestUserActive', btns)
 
         spmi = (PKG / 'Nt01Spmi.h').read_text(encoding='utf-8')
@@ -340,13 +341,14 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('nt01_gcc_vote_lock', touch)
         self.assertIn('nt01_diag_fill_lines', touch)
         self.assertIn('IOProbeScore', touch)
-        self.assertIn('RC=%u HE=%u', touch)
+        self.assertIn('gTouchRecoveries', touch)
+        self.assertIn('gTouchHidErrors', touch)
         self.assertIn('nt01_interaction_hint', touch)
         self.assertIn('kTouchEventReadBytes', touch)
         self.assertIn('reportBuf', touch)
         self.assertIn('consumeIrqEdge', touch)
-        self.assertIn('CPU=%u/%u G=%u CP=%u T=%d', touch)
-        self.assertIn('T22 TCH', touch)
+        self.assertIn('MA=%02X FL=%u CP=%u KB=%u', touch)
+        self.assertIn('T23 TCH', touch)
         self.assertNotIn('if (!rawLatched && !irqLow', touch)
 
         stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
@@ -535,8 +537,8 @@ class TestNt01Drivers(unittest.TestCase):
 
         touch = (PKG / 'Nt01TouchProbe.cpp').read_text(encoding='utf-8')
         self.assertIn('nt01_hid_pulse_wake', touch)
-        self.assertIn('T22 TCH', touch)
-        self.assertIn('G=%u CP=%u', touch)
+        self.assertIn('T23 TCH', touch)
+        self.assertIn('U=%u/%X CPU=%u/%u G=%u T=%d', touch)
         self.assertIn('kHidWake', touch)
 
         disp = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
@@ -560,6 +562,44 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('autoLoginUserScreenLocked -bool false', script_text)
         self.assertIn('pmset -a displaysleep 0 sleep 0', script_text)
         self.assertIn('killall -TERM loginwindow', script_text)
+        self.assertIn('com.openssh.sshd', script_text)
+        diag_job = mod.diag_log_job()
+        self.assertEqual(diag_job['Label'], 'org.unixnu.nt01-diag-log')
+        self.assertEqual(diag_job['StartInterval'], 15)
+        self.assertIn('kern.nt01_perf_diag', diag_job['ProgramArguments'][2])
+
+    def test_test23_power_parallel_scanout_and_xdci(self) -> None:
+        xdci_json = json.loads((SCRIPTS / 'usb-xdci-26C5035r.json').read_text(encoding='utf-8'))
+        xdci_hdr = (PKG / 'Nt01UsbXdciAbi.h').read_text(encoding='utf-8')
+        xdci_vals = [int(m, 16) for m in re.findall(r'0x[0-9a-fA-F]{4}', xdci_hdr.split('nt01_xdci_slot_diversity', 1)[1])]
+        self.assertEqual(len(xdci_vals), 384)
+        self.assertEqual(xdci_vals, [int(d, 16) for _, d in xdci_json['slots']])
+        self.assertIn('#define NT01_XDCI_INSTANCE_BYTES     0x2650u', xdci_hdr)
+        self.assertIn('#define NT01_XDCI_SLOT_START                190u', xdci_hdr)
+        self.assertIn('#define NT01_XDCI_SLOT_CONTROLLER_RESET     379u', xdci_hdr)
+
+        builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
+        for tok in (
+            'nt01ProbeParAttr', 'nt01CopyRotatedBgraBand', 'fb-rot-mt',
+            'fb-skip-flush', 'nt01_flush_last_ticks', 'nt01_gop_par_attr', 'nt01_copy_kb_last',
+        ):
+            self.assertIn(tok, builder)
+
+        disp = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_perf_diag', disp)
+        self.assertLess(disp.index('#include <sys/sysctl.h>'), disp.index('#include <kern/thread.h>'))
+        self.assertIn('native_legacy_transfer_calls', disp)
+
+        gpu = (PKG / 'Nt01GpuProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_gpu_dcvs_changes', gpu)
+        self.assertIn('native_legacy_transfer_calls', gpu)
+        self.assertNotIn('native_legacy_frame_count', gpu)
+
+        usb = (PKG / 'Nt01UsbProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('com.apple.driver.AppleUSBXDCI', usb)
+        self.assertIn('buildXdciVtable', usb)
+        self.assertIn('Nt01UsbDeviceNub', usb)
+        self.assertIn('gUsbMode == 3u', usb)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'

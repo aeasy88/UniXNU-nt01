@@ -116,7 +116,7 @@ extern int (*native_adreno_line_audit)(uint64_t, size_t, uint32_t *, uint32_t *)
 extern volatile int native_gpu_addon_stage;
 extern volatile int native_gpu_addon_status;
 extern volatile int native_gpu_bundle_system_view;
-extern volatile uint32_t native_legacy_frame_count;
+extern volatile uint32_t native_legacy_transfer_calls;
 extern bool nt01_display_is_asleep(void);
 extern int32_t nt01_thermal_gpu_deci_c(void);
 extern int32_t nt01_thermal_cpu_max_deci_c(void);
@@ -162,6 +162,7 @@ unsigned int pmap_cache_attributes(unsigned int pn);
 volatile uint32_t nt01_gpu_stats[8];
 volatile uint32_t nt01_gpu_cur_level;
 volatile uint32_t nt01_gpu_cur_mhz;
+volatile uint32_t nt01_gpu_dcvs_changes;
 void nt01_gpu_dump_diag(const char *tag);
 void nt01_gpu_interaction_hint(uint64_t now);
 }
@@ -1112,6 +1113,7 @@ bool gpuVoteLevel(unsigned targetLevel) {
     if (rc || hfiErr) return false;
     __atomic_store_n(&nt01_gpu_cur_level, static_cast<uint32_t>(perf), __ATOMIC_RELEASE);
     __atomic_store_n(&nt01_gpu_cur_mhz, (perf < 13u) ? kGpuOppMHz[perf] : 0u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&nt01_gpu_dcvs_changes, 1u, __ATOMIC_RELAXED);
     return true;
 }
 
@@ -1125,7 +1127,7 @@ void gpuDcvsWorker(void *, wait_result_t) {
     if (activeLvl < minLvl) activeLvl = minLvl;
     if (activeLvl > maxLvl) activeLvl = maxLvl;
 
-    uint32_t lastFrames = __atomic_load_n(&native_legacy_frame_count, __ATOMIC_RELAXED);
+    uint32_t lastFrames = __atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_RELAXED);
     uint32_t lastIrqs = __atomic_load_n(&gIrqCount, __ATOMIC_RELAXED);
     unsigned quietTicks = 0u;
     unsigned errStreak = 0u;
@@ -1138,7 +1140,7 @@ void gpuDcvsWorker(void *, wait_result_t) {
 
         const uint64_t now = mach_absolute_time();
         const unsigned cur = __atomic_load_n(&nt01_gpu_cur_level, __ATOMIC_ACQUIRE);
-        const uint32_t frames = __atomic_load_n(&native_legacy_frame_count, __ATOMIC_RELAXED);
+        const uint32_t frames = __atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_RELAXED);
         const uint32_t irqs = __atomic_load_n(&gIrqCount, __ATOMIC_RELAXED);
         const bool busy = (frames != lastFrames) || (irqs != lastIrqs);
         lastFrames = frames;
@@ -1202,9 +1204,9 @@ void gpuDcvsWorker(void *, wait_result_t) {
 void finishGpuWorker() {
     nt01_gpu_dump_diag("done");
     if (bootArg("vc-text", 0u) == 1u) {
-        while (native_legacy_frame_count == 0u) {
+        while (__atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_ACQUIRE) == 0u) {
             IOSleep(15000);
-            if (native_legacy_frame_count != 0u) break;
+            if (__atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_ACQUIRE) != 0u) break;
             nt01_gpu_dump_diag("hb");
         }
     }

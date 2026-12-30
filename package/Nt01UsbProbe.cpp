@@ -7,6 +7,8 @@
 //   2   full Host mode using native AppleUSBXHCI (427-slot PAC-verified subclass on 26C5035r),
 //       Apps SMMU SID 0x40 coherent WB-ISH Stage-1 map, PM8550B eUSB2 repeater (SPMI 0x7fd),
 //       and optional QMP USB3 PHY (falls back safely to USB2 High-Speed if unavailable).
+//   3   full Device mode using native AppleUSBXDCI (384-slot PAC-verified subclass on 26C5035r),
+//       PRTCAPDIR=2, AppleUSBCableType="USBHost", and live DSTS/GSTS telemetry.
 //
 // Built in NT01_LATE_CPP_SOURCES so OSMetaClass constructors for Nt01UsbHostNub and
 // Nt01UsbOtgStatus are deferred and registered explicitly inside nt01_usb_probe().
@@ -16,6 +18,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <kern/clock.h>
 #include <kern/kalloc.h>
 #include <kern/thread.h>
@@ -36,13 +39,14 @@
 #include "Nt01Rpmh.h"
 #include "Nt01Usb3Phy.h"
 #include "Nt01UsbOtgAbi.h"
+#include "Nt01UsbXdciAbi.h"
 
 extern "C" {
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                            uint32_t *out_flags, uint64_t *out_token);
 IOReturn armcpu_spi_mask(uint32_t intid, bool masked);
 extern void nt01_usb_meta_init(void) __asm__("__GLOBAL__sub_I_Nt01UsbProbe.cpp");
-volatile uint32_t nt01_usb_stats[4];
+volatile uint32_t nt01_usb_stats[6];
 }
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -269,7 +273,7 @@ bool spmiWriteByte(volatile uint32_t *chn, uint8_t off, uint8_t val) {
     return spmiWait(chn);
 }
 
-bool repeaterEnableHost(void) {
+bool repeaterEnable(bool host) {
     Mmio core = {}, cnfg = {}, obs = {}, chn = {};
     if (!mapMmio(core, NT01_SPMI_CORE_BASE, 0x3000) ||
         !mapMmio(cnfg, NT01_SPMI_CNFG_BASE, 0x2000)) {
@@ -295,18 +299,24 @@ bool repeaterEnableHost(void) {
             volatile uint32_t *o = obs.va + (0x20u * static_cast<uint32_t>(apid)) / 4u;
             volatile uint32_t *c = chn.va + (0x1000u * static_cast<uint32_t>(apid)) / 4u;
             ok = spmiWriteByte(c, 0x46u, 0x80u);
-            for (const auto &t : nt01_usb3_phy::kRepeaterTuneHost) {
-                if (!ok) break;
-                ok = spmiWriteByte(c, t.offset, t.value);
+            const auto *tune = host ? nt01_usb3_phy::kRepeaterTuneHost
+                                    : nt01_usb3_phy::kRepeaterTuneDevice;
+            const size_t tuneCount = host
+                ? (sizeof(nt01_usb3_phy::kRepeaterTuneHost) / sizeof(nt01_usb3_phy::kRepeaterTuneHost[0]))
+                : (sizeof(nt01_usb3_phy::kRepeaterTuneDevice) / sizeof(nt01_usb3_phy::kRepeaterTuneDevice[0]));
+            for (size_t i = 0; i < tuneCount && ok; ++i) {
+                ok = spmiWriteByte(c, tune[i].offset, tune[i].value);
             }
-            ok = ok && spmiWriteByte(c, 0xe8u, 0x40u) && spmiWriteByte(c, 0xedu, 0x40u);
+            const uint8_t force = host ? 0x40u : 0x00u;
+            ok = ok && spmiWriteByte(c, 0xe8u, force) && spmiWriteByte(c, 0xedu, force);
             if (ok) {
                 IODelay(50);
                 ok = spmiReadByte(o, 0x08u, &status) && ((status & 0x80u) != 0u);
             }
         }
     }
-    IOLog("NT01 USB: PM8550B eUSB2 repeater apid=%d st=0x%02x ok=%u\n", apid, status, ok ? 1u : 0u);
+    IOLog("NT01 USB: PM8550B eUSB2 repeater host=%u apid=%d st=0x%02x ok=%u\n",
+          host ? 1u : 0u, apid, status, ok ? 1u : 0u);
     unmapMmio(chn);
     unmapMmio(obs);
     unmapMmio(cnfg);
@@ -506,6 +516,219 @@ bool switchDwc3ToHost(void) {
     unmapMmio(scratch);
     unmapMmio(gbl);
     return ok;
+}
+
+// ---- Runtime AppleUSBXDCI subclass (384-slot PAC-verified vtable, zero .S stubs) ----
+
+constexpr char kXdciBundle[] = "com.apple.driver.AppleUSBXDCI";
+
+class Nt01XdciMetaClass;
+static Nt01XdciMetaClass *gXdciMeta;
+static void *gXdciVtable[NT01_XDCI_VTABLE_SLOTS] __attribute__((aligned(16)));
+static bool gXdciVtableReady;
+static uintptr_t gXdciC2Addr;
+static bool (*gXdciOrigStart)(void *, IOService *);
+static uint32_t (*gXdciOrigDesiredPower)(void *);
+static IOReturn (*gXdciOrigControllerReset)(void *);
+static Mmio gQscratch;
+static volatile uint32_t gXdciPowerOnCount;
+static volatile uint32_t gXdciPowerOffCount;
+
+void vbusOverride(volatile uint32_t *qs, bool on) {
+    if (!qs) return;
+    volatile uint32_t *ss = qs + 0x30u / 4u;
+    volatile uint32_t *hs = qs + 0x10u / 4u;
+    const uint32_t ssBits = (1u << 24);
+    const uint32_t hsBits = (1u << 20) | (1u << 28);
+    if (on) {
+        *ss = *ss | ssBits;
+        *hs = *hs | hsBits;
+    } else {
+        *ss = *ss & ~ssBits;
+        *hs = *hs & ~hsBits;
+    }
+    dsb();
+}
+
+inline volatile uint32_t *xdciRegs(void *self) {
+    return *reinterpret_cast<volatile uint32_t **>(static_cast<uint8_t *>(self) + 0x450u);
+}
+
+inline uint32_t xdciRd(void *self, uint32_t off) {
+    return xdciRegs(self)[off / 4u];
+}
+
+inline void xdciWr(void *self, uint32_t off, uint32_t val) {
+    xdciRegs(self)[off / 4u] = val;
+    dsb();
+}
+
+const OSMetaClass *xdciGetMetaClass(const void *) {
+    return reinterpret_cast<const OSMetaClass *>(gXdciMeta);
+}
+
+bool xdciStart(void *self, IOService *provider) {
+    if (!self || !provider || !gXdciOrigStart) return false;
+    IOMemoryMap *map = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
+    if (!map) return false;
+    uint8_t *raw = static_cast<uint8_t *>(self);
+    *reinterpret_cast<IOMemoryMap **>(raw + 0x448u) = map;
+    *reinterpret_cast<uint64_t *>(raw + 0x450u) = map->getVirtualAddress();
+    return gXdciOrigStart(self, provider);
+}
+
+bool xdciKeepConfigurations(void *) { return false; }
+
+uint32_t xdciDesiredPower(void *self) {
+    return gXdciOrigDesiredPower ? gXdciOrigDesiredPower(self) : 0u;
+}
+
+bool xdciTransportActive(void *) { return true; }
+
+IOReturn xdciPowerOn(void *self) {
+    __atomic_fetch_add(&gXdciPowerOnCount, 1u, __ATOMIC_RELAXED);
+    volatile uint32_t *qs = gQscratch.va ? (gQscratch.va + ((kQscratchBase & 0xfffULL) / 4u)) : nullptr;
+    vbusOverride(qs, true);
+    if (self && xdciRegs(self)) {
+        __atomic_store_n(&nt01_usb_stats[4], xdciRd(self, 0x70cu), __ATOMIC_RELEASE);
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn xdciPowerOff(void *) {
+    __atomic_fetch_add(&gXdciPowerOffCount, 1u, __ATOMIC_RELAXED);
+    volatile uint32_t *qs = gQscratch.va ? (gQscratch.va + ((kQscratchBase & 0xfffULL) / 4u)) : nullptr;
+    vbusOverride(qs, false);
+    return kIOReturnSuccess;
+}
+
+void xdciParameters(void *self) {
+    auto *fields = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(self) + 0x2628u);
+    fields[0] = 1u;
+    fields[1] = 0u;
+    fields[2] = 4u;
+    fields[3] = 4u;
+}
+
+IOReturn xdciControllerReset(void *self) {
+    if (!self || !gXdciOrigControllerReset) return kIOReturnNotReady;
+    const IOReturn rc = gXdciOrigControllerReset(self);
+    __atomic_store_n(&nt01_usb_stats[5], static_cast<uint32_t>(rc), __ATOMIC_RELEASE);
+    if (rc != kIOReturnSuccess) return rc;
+    auto *fields = reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(self) + 0x2628u);
+    const uint32_t gctl = xdciRd(self, 0x110u);
+    fields[1] = gctl >> 19;
+    xdciWr(self, 0x110u, (gctl & ~(3u << 12)) | (2u << 12) | 1u);
+    const uint32_t hw0 = xdciRd(self, 0x140u);
+    const uint32_t hw6 = xdciRd(self, 0x158u);
+    const uint32_t hw7 = xdciRd(self, 0x15cu);
+    const uint32_t mdwidth = ((hw0 >> 8) & 0xffu) | (((hw6 >> 8) & 3u) << 8);
+    const uint32_t ram2 = hw7 >> 16;
+    uint32_t nump = (ram2 * mdwidth / 8u > 40u) ? ((ram2 * mdwidth / 8u - 40u) / 1024u) : 1u;
+    fields[2] = nump > 16u ? 16u : (nump ? nump : 1u);
+    xdciWr(self, 0x200u, xdciRd(self, 0x200u) & ~((1u << 6) | (1u << 8)));
+    xdciWr(self, 0x2c0u, xdciRd(self, 0x2c0u) & ~(1u << 17));
+    if (!gUsb3.ready) xdciWr(self, 0x700u, xdciRd(self, 0x700u) & ~7u);
+    return rc;
+}
+
+uint32_t xdciPeriodicUsage(void *self) {
+    return (*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(self) + 0x58cu) != 0u) ? 1u : 0u;
+}
+
+void xdciPeriodicSet(void *, uint32_t) {}
+
+class Nt01XdciMetaClass : public OSMetaClass {
+public:
+    Nt01XdciMetaClass(const OSMetaClass *superMeta)
+        : OSMetaClass("Nt01Xdci", superMeta, NT01_XDCI_INSTANCE_BYTES) {}
+    static void *operator new(size_t, void *p) noexcept { return p; }
+    OSObject *alloc() const override {
+        if (!gXdciVtableReady || !gXdciC2Addr) return nullptr;
+        void *mem = OSObject::operator new(NT01_XDCI_INSTANCE_BYTES);
+        if (!mem) return nullptr;
+        bzero(mem, NT01_XDCI_INSTANCE_BYTES);
+        using C2Fn = void (*)(void *, const OSMetaClass *);
+        auto c2 = reinterpret_cast<C2Fn>(ptrauth_sign_unauthenticated(
+            reinterpret_cast<void *>(gXdciC2Addr), ptrauth_key_function_pointer, 0));
+        c2(mem, this);
+        *reinterpret_cast<void **>(mem) = ptrauth_sign_unauthenticated(
+            &gXdciVtable[0], ptrauth_key_cxx_vtable_pointer,
+            ptrauth_blend_discriminator(mem, kVtablePtrDiv));
+        instanceConstructed();
+        return reinterpret_cast<OSObject *>(mem);
+    }
+};
+
+bool buildXdciVtable(const OSMetaClass *meta) {
+    if (!meta || meta->getClassSize() != NT01_XDCI_INSTANCE_BYTES) {
+        IOLog("NT01 USB: AppleUSBXDCI size mismatch got=%u expect=%u\n",
+              meta ? meta->getClassSize() : 0u, NT01_XDCI_INSTANCE_BYTES);
+        return false;
+    }
+    const int64_t slide = static_cast<int64_t>(reinterpret_cast<uintptr_t>(meta)) -
+                          static_cast<int64_t>(NT01_XDCI_METACLASS_VA);
+    auto *orig = reinterpret_cast<void *const *>(static_cast<intptr_t>(NT01_XDCI_VTABLE_VA) + slide);
+
+    IOService *plat = IOService::getPlatform();
+    void **platVt = reinterpret_cast<void **>(ptrauth_auth_data(
+        *reinterpret_cast<void **>(plat), ptrauth_key_cxx_vtable_pointer,
+        ptrauth_blend_discriminator(plat, kVtablePtrDiv)));
+    void *expect = ptrauth_auth_function(
+        platVt[NT01_XDCI_SLOT_RELEASE], ptrauth_key_function_pointer,
+        ptrauth_blend_discriminator(&platVt[NT01_XDCI_SLOT_RELEASE],
+                                    nt01_xdci_slot_diversity[NT01_XDCI_SLOT_RELEASE]));
+    void *got = ptrauth_auth_function(
+        const_cast<void *>(orig[NT01_XDCI_SLOT_RELEASE]), ptrauth_key_function_pointer,
+        ptrauth_blend_discriminator(const_cast<void *>(static_cast<const void *>(&orig[NT01_XDCI_SLOT_RELEASE])),
+                                    nt01_xdci_slot_diversity[NT01_XDCI_SLOT_RELEASE]));
+    if (expect != got) {
+        IOLog("NT01 USB: AppleUSBXDCI vtable self-check mismatch\n");
+        return false;
+    }
+
+    gXdciC2Addr = static_cast<uintptr_t>(static_cast<int64_t>(NT01_XDCI_C2_VA) + slide);
+    for (uint32_t i = 0; i < NT01_XDCI_VTABLE_SLOTS; ++i) {
+        const uint16_t div = nt01_xdci_slot_diversity[i];
+        void *src = const_cast<void *>(orig[i]);
+        gXdciVtable[i] = src ? ptrauth_auth_and_resign(
+            src, ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(const_cast<void *>(static_cast<const void *>(&orig[i])), div),
+            ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(&gXdciVtable[i], div)) : nullptr;
+    }
+
+    auto resignOrig = [&](uint32_t slot) -> void * {
+        const uint16_t div = nt01_xdci_slot_diversity[slot];
+        return ptrauth_auth_and_resign(
+            const_cast<void *>(orig[slot]), ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(const_cast<void *>(static_cast<const void *>(&orig[slot])), div),
+            ptrauth_key_function_pointer, 0);
+    };
+    gXdciOrigStart = reinterpret_cast<bool (*)(void *, IOService *)>(resignOrig(NT01_XDCI_SLOT_START));
+    gXdciOrigDesiredPower = reinterpret_cast<uint32_t (*)(void *)>(resignOrig(NT01_XDCI_SLOT_DESIRED_POWER));
+    gXdciOrigControllerReset = reinterpret_cast<IOReturn (*)(void *)>(resignOrig(NT01_XDCI_SLOT_CONTROLLER_RESET));
+
+    auto ovr = [](uint32_t slot, void *fn) {
+        const uint16_t div = nt01_xdci_slot_diversity[slot];
+        gXdciVtable[slot] = ptrauth_auth_and_resign(
+            fn, ptrauth_key_function_pointer, 0,
+            ptrauth_key_function_pointer,
+            ptrauth_blend_discriminator(&gXdciVtable[slot], div));
+    };
+    ovr(NT01_XDCI_SLOT_GET_META_CLASS, reinterpret_cast<void *>(&xdciGetMetaClass));
+    ovr(NT01_XDCI_SLOT_START, reinterpret_cast<void *>(&xdciStart));
+    ovr(NT01_XDCI_SLOT_KEEP_CONFIGURATIONS, reinterpret_cast<void *>(&xdciKeepConfigurations));
+    ovr(NT01_XDCI_SLOT_DESIRED_POWER, reinterpret_cast<void *>(&xdciDesiredPower));
+    ovr(NT01_XDCI_SLOT_TRANSPORT_ACTIVE, reinterpret_cast<void *>(&xdciTransportActive));
+    ovr(NT01_XDCI_SLOT_POWER_ON, reinterpret_cast<void *>(&xdciPowerOn));
+    ovr(NT01_XDCI_SLOT_POWER_OFF, reinterpret_cast<void *>(&xdciPowerOff));
+    ovr(NT01_XDCI_SLOT_PARAMETERS, reinterpret_cast<void *>(&xdciParameters));
+    ovr(NT01_XDCI_SLOT_CONTROLLER_RESET, reinterpret_cast<void *>(&xdciControllerReset));
+    ovr(NT01_XDCI_SLOT_PERIODIC_USAGE, reinterpret_cast<void *>(&xdciPeriodicUsage));
+    ovr(NT01_XDCI_SLOT_PERIODIC_SET, reinterpret_cast<void *>(&xdciPeriodicSet));
+    gXdciVtableReady = true;
+    return true;
 }
 
 // ---- Runtime AppleUSBXHCI subclass (427-slot PAC-verified vtable) ----
@@ -832,17 +1055,113 @@ Nt01UsbHostNub *Nt01UsbHostNub::gActive = nullptr;
 bool Nt01UsbHostNub::gSpiAttached = false;
 bool Nt01UsbHostNub::gSpiMasked = false;
 
+class Nt01UsbDeviceNub : public IOService {
+    OSDeclareDefaultStructors(Nt01UsbDeviceNub)
+    static Nt01UsbDeviceNub *gActive;
+    static bool gSpiAttached;
+    IOInterruptAction action = nullptr;
+    OSObject *target = nullptr;
+    void *refCon = nullptr;
+    bool enabled = false;
+
+    static void spiIsr(void *) {
+        __atomic_fetch_add(&gOtgIrqCount, 1u, __ATOMIC_RELAXED);
+        Nt01UsbDeviceNub *self = __atomic_load_n(&gActive, __ATOMIC_ACQUIRE);
+        if (self && self->action) self->action(self->target, self->refCon, self, 0);
+    }
+    void updateMask() {
+        if (gSpiAttached && __atomic_load_n(&gActive, __ATOMIC_ACQUIRE) == this) {
+            (void)armcpu_spi_mask(kUsbIrq, !enabled);
+        }
+    }
+public:
+    static void route(Nt01UsbDeviceNub *nub) {
+        if (gSpiAttached) (void)armcpu_spi_mask(kUsbIrq, true);
+        __atomic_store_n(&gActive, nub, __ATOMIC_RELEASE);
+        if (nub) nub->updateMask();
+    }
+    IOReturn getInterruptType(int source, int *type) override {
+        if (source != 0 || !type) return kIOReturnNoInterrupt;
+        *type = kIOInterruptTypeLevel;
+        return kIOReturnSuccess;
+    }
+    IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *ctx) override {
+        if (source != 0 || !handler) return kIOReturnNoInterrupt;
+        if (action) return kIOReturnNoResources;
+        target = owner;
+        refCon = ctx;
+        action = handler;
+        enabled = false;
+        if (!gSpiAttached) {
+            uint32_t flags = 0;
+            uint64_t token = 0;
+            if (armcpu_spi_attach(kUsbIrq, false, &Nt01UsbDeviceNub::spiIsr, nullptr, &flags, &token) != 0) {
+                action = nullptr;
+                return kIOReturnNoResources;
+            }
+            gSpiAttached = true;
+        }
+        updateMask();
+        return kIOReturnSuccess;
+    }
+    IOReturn unregisterInterrupt(int source) override {
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = false;
+        updateMask();
+        action = nullptr;
+        target = nullptr;
+        refCon = nullptr;
+        return kIOReturnSuccess;
+    }
+    IOReturn enableInterrupt(int source) override {
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = true;
+        updateMask();
+        return kIOReturnSuccess;
+    }
+    IOReturn disableInterrupt(int source) override {
+        if (source != 0) return kIOReturnNoInterrupt;
+        enabled = false;
+        updateMask();
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(Nt01UsbDeviceNub, IOService)
+Nt01UsbDeviceNub *Nt01UsbDeviceNub::gActive = nullptr;
+bool Nt01UsbDeviceNub::gSpiAttached = false;
+
+static void attachNubPower(IOService *nub) {
+    static IOPMPowerState kStates[2] = {
+        {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        {1, kIOPMDeviceUsable, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+    IOService *platform = IOService::getPlatform();
+    if (!nub || !platform) return;
+    nub->PMinit();
+    platform->joinPMtree(nub);
+    if (nub->registerPowerDriver(nub, kStates, 2) == kIOReturnSuccess) {
+        nub->makeUsable();
+        nub->changePowerStateTo(1);
+        nub->changePowerStateToPriv(1);
+    }
+}
+
 class Nt01UsbOtgStatus : public IOService {
     OSDeclareDefaultStructors(Nt01UsbOtgStatus)
 public:
-    void publish(uint32_t stage, bool ssReady, uint32_t gsnpsid, uint32_t gsts) {
+    void publish(uint32_t stage, bool ssReady, uint32_t gsnpsid, uint32_t gsts,
+                 uint32_t dctl = 0u, uint32_t dsts = 0u) {
         setProperty("Nt01UsbMode", static_cast<uint64_t>(gUsbMode), 32);
         setProperty("Nt01UsbStage", static_cast<uint64_t>(stage), 32);
         setProperty("Nt01Usb3PhyReady", ssReady);
         setProperty("Nt01Dwc3Gsnpsid", static_cast<uint64_t>(gsnpsid), 32);
         setProperty("Nt01Dwc3Gsts", static_cast<uint64_t>(gsts), 32);
+        setProperty("Nt01Dwc3Dctl", static_cast<uint64_t>(dctl), 32);
+        setProperty("Nt01Dwc3Dsts", static_cast<uint64_t>(dsts), 32);
         setProperty("Nt01UsbIrqCount", static_cast<uint64_t>(__atomic_load_n(&gOtgIrqCount, __ATOMIC_RELAXED)), 32);
         setProperty("Nt01UsbSecondaryKicks", static_cast<uint64_t>(__atomic_load_n(&gSecondaryKicks, __ATOMIC_RELAXED)), 32);
+        setProperty("Nt01XdciPowerOnCount", static_cast<uint64_t>(__atomic_load_n(&gXdciPowerOnCount, __ATOMIC_RELAXED)), 32);
+        setProperty("Nt01XdciRc", static_cast<uint64_t>(__atomic_load_n(&nt01_usb_stats[5], __ATOMIC_RELAXED)), 32);
     }
 };
 OSDefineMetaClassAndStructors(Nt01UsbOtgStatus, IOService)
@@ -934,6 +1253,118 @@ static void usbWorker(void *, wait_result_t) {
         }
     }
 
+    if (gUsbMode == 3u) {
+        if (!mapSmmuCoherent() || !initEusb2Phy() || !repeaterEnable(false) ||
+            !mapMmio(gQscratch, kQscratchBase & ~0xfffULL, 0x1000)) {
+            IOLog("NT01 USB: device hardware init aborted\n");
+            unmapMmio(gQscratch);
+            unmapMmio(dwc);
+            thread_terminate(current_thread());
+            return;
+        }
+        volatile uint32_t *qs = gQscratch.va + ((kQscratchBase & 0xfffULL) / 4u);
+        const bool ssOk = nt01_usb3_phy::tryStart(gUsb3, qs);
+        if (!ssOk) (void)nt01_usb3_phy::selectPipeClock(qs, false);
+        dwc.va[0xc110u / 4u] = (dwc.va[0xc110u / 4u] & ~(3u << 12)) | (2u << 12) | 1u;
+        dwc.va[0xc200u / 4u] = dwc.va[0xc200u / 4u] & ~((1u << 6) | (1u << 8));
+        dwc.va[0xc2c0u / 4u] = dwc.va[0xc2c0u / 4u] & ~(1u << 17);
+        dsb();
+
+        (void)OSKextLoadKextWithIdentifier(kXdciBundle);
+        const OSSymbol *dsym = OSSymbol::withCString("AppleUSBXDCI");
+        const OSMetaClass *xdciMeta = dsym ? OSMetaClass::getMetaClassWithName(dsym) : nullptr;
+        OSSafeReleaseNULL(dsym);
+        if (!xdciMeta || !buildXdciVtable(xdciMeta)) {
+            IOLog("NT01 USB: AppleUSBXDCI subclass unavailable\n");
+            unmapMmio(gQscratch);
+            unmapMmio(dwc);
+            thread_terminate(current_thread());
+            return;
+        }
+        static uint8_t sXdciMetaStorage[sizeof(Nt01XdciMetaClass)] __attribute__((aligned(16)));
+        void *dh = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+        if (!dh) {
+            unmapMmio(gQscratch);
+            unmapMmio(dwc);
+            thread_terminate(current_thread());
+            return;
+        }
+        gXdciMeta = new (sXdciMetaStorage) Nt01XdciMetaClass(xdciMeta);
+        if (OSMetaClass::postModLoad(dh) != kOSReturnSuccess) {
+            IOLog("NT01 USB: Nt01Xdci postModLoad failed\n");
+            unmapMmio(gQscratch);
+            unmapMmio(dwc);
+            thread_terminate(current_thread());
+            return;
+        }
+
+        Nt01UsbDeviceNub *dnub = OSTypeAlloc(Nt01UsbDeviceNub);
+        IODeviceMemory *drange = IODeviceMemory::withRange(kDwc3GlobalBase, 0x1000);
+        const OSObject *drangeObj = drange;
+        OSArray *dranges = drangeObj ? OSArray::withObjects(&drangeObj, 1) : nullptr;
+        OSData *dzero = OSData::withBytes("\0", 1);
+        IOService *controller = nullptr;
+        bool dstarted = false;
+        if (dnub && dnub->init() && dranges && dzero) {
+            dnub->setDeviceMemory(dranges);
+            dnub->setName("usb-drd0");
+            dnub->setProperty("bus-number", dzero);
+            dnub->setProperty("configuration-string", const_cast<char *>("standardMuxOnly"), 16);
+            dnub->setProperty("u1-init-disable", true);
+            dnub->setProperty("u2-init-disable", true);
+            if (dnub->attach(IOService::getPlatform())) {
+                attachNubPower(dnub);
+                dnub->registerService();
+                OSObject *obj = gXdciMeta->alloc();
+                controller = OSDynamicCast(IOService, obj);
+                if (controller && controller->init() && controller->attach(dnub)) {
+                    dstarted = controller->start(dnub);
+                    if (!dstarted) controller->detach(dnub);
+                }
+                if (!dstarted) OSSafeReleaseNULL(obj);
+            }
+        }
+        OSSafeReleaseNULL(dranges);
+        OSSafeReleaseNULL(drange);
+        OSSafeReleaseNULL(dzero);
+
+        if (dstarted && controller && dnub) {
+            Nt01UsbDeviceNub::route(dnub);
+            IOService::getResourceService()->setProperty("AppleUSBCableType", "USBHost");
+            const uint32_t before = __atomic_load_n(&gXdciPowerOnCount, __ATOMIC_RELAXED);
+            (void)controller->changePowerStateTo(4);
+            for (unsigned w = 0; w < 15u && __atomic_load_n(&gXdciPowerOnCount, __ATOMIC_RELAXED) == before; ++w) {
+                IOSleep(10);
+            }
+            if (__atomic_load_n(&gXdciPowerOnCount, __ATOMIC_RELAXED) == before) {
+                (void)controller->powerStateWillChangeTo(kIOPMPowerOn, 4, controller);
+                (void)controller->setPowerState(4, controller);
+                (void)controller->powerStateDidChangeTo(kIOPMPowerOn, 4, controller);
+            }
+            __atomic_store_n(&nt01_usb_stats[0], 3u, __ATOMIC_RELEASE);
+            IOLog("NT01 USB: AppleUSBXDCI Device controller STARTED (usb3=%u)\n", ssOk ? 1u : 0u);
+            unsigned tick = 0u;
+            for (;;) {
+                const uint32_t gsts = dwc.va[0xc118u / 4u];
+                const uint32_t dctl = dwc.va[0xc704u / 4u];
+                const uint32_t dsts = dwc.va[0xc70cu / 4u];
+                __atomic_store_n(&nt01_usb_stats[2], gsts, __ATOMIC_RELEASE);
+                __atomic_store_n(&nt01_usb_stats[3], dctl, __ATOMIC_RELEASE);
+                __atomic_store_n(&nt01_usb_stats[4], dsts, __ATOMIC_RELEASE);
+                if (statusSvc && (tick % 5u) == 0u) {
+                    statusSvc->publish(3u, ssOk, nt01_usb_stats[1], gsts, dctl, dsts);
+                }
+                ++tick;
+                IOSleep(1000);
+            }
+        }
+        IOLog("NT01 USB: AppleUSBXDCI start failed\n");
+        unmapMmio(gQscratch);
+        unmapMmio(dwc);
+        thread_terminate(current_thread());
+        return;
+    }
+
     (void)OSKextLoadKextWithIdentifier(kXhciBundle);
     const OSSymbol *sym = OSSymbol::withCString("AppleUSBXHCI");
     const OSMetaClass *xhciMeta = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
@@ -961,7 +1392,7 @@ static void usbWorker(void *, wait_result_t) {
         return;
     }
 
-    if (!mapSmmuCoherent() || !initEusb2Phy() || !repeaterEnableHost() || !switchDwc3ToHost()) {
+    if (!mapSmmuCoherent() || !initEusb2Phy() || !repeaterEnable(true) || !switchDwc3ToHost()) {
         IOLog("NT01 USB: host hardware init aborted\n");
         unmapMmio(dwc);
         thread_terminate(current_thread());

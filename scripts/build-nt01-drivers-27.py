@@ -172,9 +172,28 @@ def stage_legacy_display_source(src: Path, dst: Path) -> None:
     rot_helpers = '''extern "C" {
 extern volatile uint32_t nt01_diag_overlay_enabled;
 extern volatile uint32_t nt01_diag_overlay_swap_gen;
+volatile uint32_t nt01_gop_par_attr = 0xffu;
+volatile uint64_t nt01_flush_last_ticks = 0ull;
+volatile uint32_t nt01_copy_kb_last = 0u;
+volatile uint32_t nt01_copy_fmt_last = 0u;
 void nt01_backlight_on_frame_presented(void);
 void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
                               uint32_t physW, uint32_t physH, unsigned rot);
+void nt01_interaction_hint(uint64_t now);
+}
+static uint32_t nt01ProbeParAttr(uintptr_t va) {
+    uint64_t daif = 0ull, par = 1ull;
+    __asm__ volatile(
+        "mrs %0, daif\n\t"
+        "msr daifset, #2\n\t"
+        "at s1e1w, %2\n\t"
+        "isb\n\t"
+        "mrs %1, par_el1\n\t"
+        "msr daif, %0\n\t"
+        : "=&r"(daif), "=&r"(par)
+        : "r"(va)
+        : "memory");
+    return (par & 1ull) ? 0xffu : static_cast<uint32_t>((par >> 56) & 0xffull);
 }
 static volatile uint32_t gNt01UserSleep = 0u;
 static bool gNt01LastHudOn = false;
@@ -257,6 +276,152 @@ static inline bool nt01RotFenceReady() {
     if(&native_adreno_fences && native_adreno_fences(&a,&b))return true;
     return false;
 }
+struct Nt01RotJob {
+    volatile uint8_t *dstBytes;
+    uint64_t dstStride;
+    uint32_t physW, physH;
+    const uint8_t *srcBytes;
+    uint64_t srcStride;
+    uint32_t logW, logH;
+    unsigned rot;
+    uint8_t *shBytes;
+    uint64_t shStride;
+    bool shadowValid;
+    bool hudOn;
+    uint32_t hx0, hy0, hx1, hy1;
+    uint32_t bandCount;
+    uint64_t written[4];
+};
+static uint64_t nt01CopyRotatedBgraBand(const Nt01RotJob &j, uint32_t bandIdx, uint32_t bandCount) {
+    const uint32_t tilesY = (j.logH + 15u) / 16u;
+    const uint32_t byStart = ((bandIdx * tilesY) / bandCount) * 16u;
+    const uint32_t byEnd = (bandIdx + 1u == bandCount) ? j.logH : (((bandIdx + 1u) * tilesY) / bandCount) * 16u;
+    uint64_t written = 0ull;
+    alignas(8) uint32_t tile[16][16];
+    for (uint32_t by = byStart; by < byEnd; by += 16u) {
+        const uint32_t th = (byEnd - by < 16u) ? (byEnd - by) : 16u;
+        for (uint32_t bx = 0u; bx < j.logW; bx += 16u) {
+            const uint32_t tw = (j.logW - bx < 16u) ? (j.logW - bx) : 16u;
+            const size_t rowBytes = size_t(tw) * 4u;
+            if (j.shBytes && j.shadowValid) {
+                bool dirty = false;
+                for (uint32_t sy = 0u; sy < th; ++sy) {
+                    const uint8_t *sPtr = j.srcBytes + j.srcStride * (by + sy) + uint64_t(bx) * 4ull;
+                    const uint8_t *hPtr = j.shBytes + j.shStride * (by + sy) + uint64_t(bx) * 4ull;
+                    if (tw == 16u && (((reinterpret_cast<uintptr_t>(sPtr) | reinterpret_cast<uintptr_t>(hPtr)) & 7u) == 0u)) {
+                        const uint64_t *s64 = reinterpret_cast<const uint64_t *>(static_cast<const void *>(sPtr));
+                        const uint64_t *h64 = reinterpret_cast<const uint64_t *>(static_cast<const void *>(hPtr));
+                        const uint64_t diff = (s64[0] ^ h64[0]) | (s64[1] ^ h64[1]) |
+                                              (s64[2] ^ h64[2]) | (s64[3] ^ h64[3]) |
+                                              (s64[4] ^ h64[4]) | (s64[5] ^ h64[5]) |
+                                              (s64[6] ^ h64[6]) | (s64[7] ^ h64[7]);
+                        if (diff != 0ull) { dirty = true; break; }
+                    } else if (memcmp(sPtr, hPtr, rowBytes) != 0) {
+                        dirty = true;
+                        break;
+                    }
+                }
+                if (!dirty) continue;
+            }
+            const bool tileHitsHud = j.hudOn && bx < j.hx1 && (bx + tw) > j.hx0 && by < j.hy1 && (by + th) > j.hy0;
+            if (j.rot == 1u) {
+                for (uint32_t sy = 0u; sy < th; ++sy) {
+                    const uint32_t *inRow = reinterpret_cast<const uint32_t *>(j.srcBytes + j.srcStride * (by + sy)) + bx;
+                    if (j.shBytes) {
+                        memcpy(j.shBytes + j.shStride * (by + sy) + uint64_t(bx) * 4ull, inRow, rowBytes);
+                    }
+                    const uint32_t col = th - 1u - sy;
+                    for (uint32_t sx = 0u; sx < tw; ++sx) tile[sx][col] = inRow[sx];
+                }
+                const uint32_t px0 = j.physW - by - th;
+                for (uint32_t sx = 0u; sx < tw; ++sx) {
+                    volatile uint32_t *outRow = reinterpret_cast<volatile uint32_t *>(j.dstBytes + j.dstStride * (bx + sx)) + px0;
+                    if (!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u) == 0u) && ((th & 1u) == 0u)) {
+                        volatile uint64_t *out64 = reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64 = reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for (uint32_t i = 0u; i < th / 2u; ++i) out64[i] = in64[i];
+                    } else if (!tileHitsHud) {
+                        for (uint32_t i = 0u; i < th; ++i) outRow[i] = tile[sx][i];
+                    } else {
+                        const uint32_t lx = bx + sx;
+                        for (uint32_t i = 0u; i < th; ++i) {
+                            const uint32_t ly = by + (th - 1u - i);
+                            if (lx >= j.hx0 && lx < j.hx1 && ly >= j.hy0 && ly < j.hy1) continue;
+                            outRow[i] = tile[sx][i];
+                        }
+                    }
+                }
+            } else {
+                for (uint32_t sy = 0u; sy < th; ++sy) {
+                    const uint32_t *inRow = reinterpret_cast<const uint32_t *>(j.srcBytes + j.srcStride * (by + sy)) + bx;
+                    if (j.shBytes) {
+                        memcpy(j.shBytes + j.shStride * (by + sy) + uint64_t(bx) * 4ull, inRow, rowBytes);
+                    }
+                    for (uint32_t sx = 0u; sx < tw; ++sx) tile[sx][sy] = inRow[sx];
+                }
+                for (uint32_t sx = 0u; sx < tw; ++sx) {
+                    volatile uint32_t *outRow = reinterpret_cast<volatile uint32_t *>(j.dstBytes + j.dstStride * (j.physH - 1u - (bx + sx))) + by;
+                    if (!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u) == 0u) && ((th & 1u) == 0u)) {
+                        volatile uint64_t *out64 = reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
+                        const uint64_t *in64 = reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
+                        for (uint32_t i = 0u; i < th / 2u; ++i) out64[i] = in64[i];
+                    } else if (!tileHitsHud) {
+                        for (uint32_t sy = 0u; sy < th; ++sy) outRow[sy] = tile[sx][sy];
+                    } else {
+                        const uint32_t lx = bx + sx;
+                        for (uint32_t sy = 0u; sy < th; ++sy) {
+                            const uint32_t ly = by + sy;
+                            if (lx >= j.hx0 && lx < j.hx1 && ly >= j.hy0 && ly < j.hy1) continue;
+                            outRow[sy] = tile[sx][sy];
+                        }
+                    }
+                }
+            }
+            written += uint64_t(tw) * th * 4ull;
+        }
+    }
+    return written;
+}
+static IOLock *gNt01RotLock = nullptr;
+static bool gNt01RotPoolInit = false;
+static uint32_t gNt01RotActiveWorkers = 0u;
+static uint32_t gNt01RotGen = 0u;
+static uint32_t gNt01RotDone = 0u;
+static Nt01RotJob gNt01RotJob;
+static void nt01RotWorker(void *arg, wait_result_t) {
+    const uint32_t idx = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
+    uint32_t seenGen = 0u;
+    for (;;) {
+        IOLockLock(gNt01RotLock);
+        while (gNt01RotGen == seenGen) {
+            IOLockSleep(gNt01RotLock, &gNt01RotGen, THREAD_UNINT);
+        }
+        seenGen = gNt01RotGen;
+        const Nt01RotJob job = gNt01RotJob;
+        IOLockUnlock(gNt01RotLock);
+        const uint64_t w = nt01CopyRotatedBgraBand(job, idx, job.bandCount);
+        IOLockLock(gNt01RotLock);
+        gNt01RotJob.written[idx] = w;
+        gNt01RotDone += 1u;
+        if (gNt01RotDone >= gNt01RotActiveWorkers) {
+            IOLockWakeup(gNt01RotLock, &gNt01RotDone, true);
+        }
+        IOLockUnlock(gNt01RotLock);
+    }
+}
+static void nt01EnsureRotPool() {
+    if (gNt01RotPoolInit) return;
+    gNt01RotPoolInit = true;
+    gNt01RotLock = IOLockAlloc();
+    if (!gNt01RotLock) return;
+    for (uint32_t i = 1u; i <= 3u; ++i) {
+        thread_t th = THREAD_NULL;
+        if (kernel_thread_start(nt01RotWorker, reinterpret_cast<void *>(static_cast<uintptr_t>(i)), &th) == KERN_SUCCESS) {
+            thread_deallocate(th);
+            gNt01RotActiveWorkers += 1u;
+        }
+    }
+}
 static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t dstStride,uint32_t physW,uint32_t physH,
                                 const void *src,uint64_t srcLength,uint64_t srcStride,uint32_t logW,uint32_t logH,unsigned rot,
                                 void *shadow,bool shadowValid,uint64_t *storedBytes) {
@@ -266,83 +431,47 @@ static bool nt01CopyRotatedBgra(volatile void *dst,uint64_t dstLength,uint64_t d
     uint32_t hx0=0u,hy0=0u,hx1=0u,hy1=0u;
     const bool hudOn=nt01HudRect(logW,logH,&hx0,&hy0,&hx1,&hy1);
     if(hudOn!=gNt01LastHudOn){shadowValid=false;gNt01LastHudOn=hudOn;}
-    const uint8_t *srcBytes=static_cast<const uint8_t *>(src);
-    uint8_t *shBytes=static_cast<uint8_t *>(shadow);
-    const uint64_t shStride=uint64_t(logW)*4ull;
+    static int mtOff=-1;
+    if(mtOff<0){unsigned v=1u;PE_parse_boot_argn("fb-rot-mt",&v,sizeof(v));mtOff=(v==0u)?1:0;}
+    if(!mtOff && logH>=256u)nt01EnsureRotPool();
     uint64_t written=0ull;
-    volatile uint8_t *dstBytes=static_cast<volatile uint8_t *>(dst);
-    alignas(8) uint32_t tile[16][16];
-    for(uint32_t by=0;by<logH;by+=16u) {
-        const uint32_t th=(logH-by<16u)?(logH-by):16u;
-        for(uint32_t bx=0;bx<logW;bx+=16u) {
-            const uint32_t tw=(logW-bx<16u)?(logW-bx):16u;
-            const size_t rowBytes=size_t(tw)*4u;
-            if(shBytes && shadowValid) {
-                bool dirty=false;
-                for(uint32_t sy=0;sy<th;++sy) {
-                    if(memcmp(srcBytes+srcStride*(by+sy)+uint64_t(bx)*4ull,
-                              shBytes+shStride*(by+sy)+uint64_t(bx)*4ull,rowBytes)!=0) {
-                        dirty=true;break;
-                    }
-                }
-                if(!dirty)continue;
-            }
-            if(shBytes) {
-                for(uint32_t sy=0;sy<th;++sy) {
-                    memcpy(shBytes+shStride*(by+sy)+uint64_t(bx)*4ull,
-                           srcBytes+srcStride*(by+sy)+uint64_t(bx)*4ull,rowBytes);
-                }
-            }
-            const bool tileHitsHud=hudOn && bx<hx1 && (bx+tw)>hx0 && by<hy1 && (by+th)>hy0;
-            if(rot==1u) {
-                for(uint32_t sy=0;sy<th;++sy) {
-                    const uint32_t *inRow=reinterpret_cast<const uint32_t *>(srcBytes+srcStride*(by+sy))+bx;
-                    const uint32_t col=th-1u-sy;
-                    for(uint32_t sx=0;sx<tw;++sx)tile[sx][col]=inRow[sx];
-                }
-                const uint32_t px0=physW-by-th;
-                for(uint32_t sx=0;sx<tw;++sx) {
-                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(bx+sx))+px0;
-                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
-                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
-                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
-                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
-                    } else if(!tileHitsHud) {
-                        for(uint32_t i=0;i<th;++i)outRow[i]=tile[sx][i];
-                    } else {
-                        const uint32_t lx=bx+sx;
-                        for(uint32_t i=0;i<th;++i) {
-                            const uint32_t ly=by+(th-1u-i);
-                            if(lx>=hx0 && lx<hx1 && ly>=hy0 && ly<hy1)continue;
-                            outRow[i]=tile[sx][i];
-                        }
-                    }
-                }
-            } else {
-                for(uint32_t sy=0;sy<th;++sy) {
-                    const uint32_t *inRow=reinterpret_cast<const uint32_t *>(srcBytes+srcStride*(by+sy))+bx;
-                    for(uint32_t sx=0;sx<tw;++sx)tile[sx][sy]=inRow[sx];
-                }
-                for(uint32_t sx=0;sx<tw;++sx) {
-                    volatile uint32_t *outRow=reinterpret_cast<volatile uint32_t *>(dstBytes+dstStride*(physH-1u-(bx+sx)))+by;
-                    if(!tileHitsHud && ((reinterpret_cast<uintptr_t>(outRow) & 7u)==0u) && ((th & 1u)==0u)) {
-                        volatile uint64_t *out64=reinterpret_cast<volatile uint64_t *>(reinterpret_cast<volatile void *>(outRow));
-                        const uint64_t *in64=reinterpret_cast<const uint64_t *>(static_cast<const void *>(tile[sx]));
-                        for(uint32_t i=0u;i<th/2u;++i)out64[i]=in64[i];
-                    } else if(!tileHitsHud) {
-                        for(uint32_t sy=0;sy<th;++sy)outRow[sy]=tile[sx][sy];
-                    } else {
-                        const uint32_t lx=bx+sx;
-                        for(uint32_t sy=0;sy<th;++sy) {
-                            const uint32_t ly=by+sy;
-                            if(lx>=hx0 && lx<hx1 && ly>=hy0 && ly<hy1)continue;
-                            outRow[sy]=tile[sx][sy];
-                        }
-                    }
-                }
-            }
-            written+=uint64_t(tw)*th*4ull;
+    if(!mtOff && gNt01RotLock && gNt01RotActiveWorkers>0u && logH>=256u) {
+        const uint32_t bands=gNt01RotActiveWorkers+1u;
+        IOLockLock(gNt01RotLock);
+        gNt01RotJob.dstBytes=static_cast<volatile uint8_t *>(dst);
+        gNt01RotJob.dstStride=dstStride;
+        gNt01RotJob.physW=physW;gNt01RotJob.physH=physH;
+        gNt01RotJob.srcBytes=static_cast<const uint8_t *>(src);
+        gNt01RotJob.srcStride=srcStride;
+        gNt01RotJob.logW=logW;gNt01RotJob.logH=logH;
+        gNt01RotJob.rot=rot;
+        gNt01RotJob.shBytes=static_cast<uint8_t *>(shadow);
+        gNt01RotJob.shStride=uint64_t(logW)*4ull;
+        gNt01RotJob.shadowValid=shadowValid;
+        gNt01RotJob.hudOn=hudOn;
+        gNt01RotJob.hx0=hx0;gNt01RotJob.hy0=hy0;gNt01RotJob.hx1=hx1;gNt01RotJob.hy1=hy1;
+        gNt01RotJob.bandCount=bands;
+        for(uint32_t i=0u;i<4u;++i)gNt01RotJob.written[i]=0ull;
+        const Nt01RotJob localJob=gNt01RotJob;
+        gNt01RotDone=0u;
+        gNt01RotGen+=1u;
+        IOLockWakeup(gNt01RotLock,&gNt01RotGen,false);
+        IOLockUnlock(gNt01RotLock);
+        written=nt01CopyRotatedBgraBand(localJob,0u,bands);
+        IOLockLock(gNt01RotLock);
+        while(gNt01RotDone<gNt01RotActiveWorkers) {
+            IOLockSleep(gNt01RotLock,&gNt01RotDone,THREAD_UNINT);
         }
+        for(uint32_t i=1u;i<=gNt01RotActiveWorkers;++i)written+=gNt01RotJob.written[i];
+        IOLockUnlock(gNt01RotLock);
+    } else {
+        Nt01RotJob job={
+            static_cast<volatile uint8_t *>(dst),dstStride,physW,physH,
+            static_cast<const uint8_t *>(src),srcStride,logW,logH,rot,
+            static_cast<uint8_t *>(shadow),uint64_t(logW)*4ull,shadowValid,
+            hudOn,hx0,hy0,hx1,hy1,1u,{0ull,0ull,0ull,0ull}
+        };
+        written=nt01CopyRotatedBgraBand(job,0u,1u);
     }
     if(hudOn){nt01_diag_overlay_render(dst,dstLength,dstStride,physW,physH,rot);__atomic_fetch_add(&nt01_diag_overlay_swap_gen,1u,__ATOMIC_RELEASE);}
     if(storedBytes)*storedBytes=written;
@@ -646,6 +775,9 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            __asm__ volatile("dsb sy" ::: "memory");\n'
         '            nt01_backlight_on_frame_presented();\n'
         '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,rotStored);}\n'
+        '            __atomic_store_n(&nt01_copy_kb_last,static_cast<uint32_t>(rotStored>>10),__ATOMIC_RELEASE);\n'
+        '            __atomic_store_n(&nt01_copy_fmt_last,8u,__ATOMIC_RELEASE);\n'
+        '            if(rotStored>0ull)nt01_interaction_hint(mach_absolute_time());\n'
         '            shadowValid=(useShadow!=nullptr);OSSafeReleaseNULL(source);transferred=true;countFormat(8);obsPath(4);\n'
         '            native_legacy_transfer_observed(kIOReturnSuccess,request,length);\n'
         '            finishTransfer(request,false,mach_absolute_time());\n'
@@ -671,6 +803,8 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            __asm__ volatile("dsb sy" ::: "memory");\n'
         '            if(rotSwapped)nt01_backlight_on_frame_presented();\n'
         '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        '            __atomic_store_n(&nt01_copy_kb_last,static_cast<uint32_t>(length>>10),__ATOMIC_RELEASE);\n'
+        '            __atomic_store_n(&nt01_copy_fmt_last,half?9u:10u,__ATOMIC_RELEASE);\n'
         '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(half?9:8);obsPath(half?5:4);',
         'kickOnce scaled backlight wake',
     )
@@ -682,6 +816,8 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '            __asm__ volatile("dsb sy" ::: "memory");\n'
         '            if(rotSwapped)nt01_backlight_on_frame_presented();\n'
         '            {uint64_t copyEnd;__asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(copyEnd));native_legacy_copy_timing_observed(copyEnd-copyStart,length);}\n'
+        '            __atomic_store_n(&nt01_copy_kb_last,static_cast<uint32_t>(length>>10),__ATOMIC_RELEASE);\n'
+        '            __atomic_store_n(&nt01_copy_fmt_last,9u,__ATOMIC_RELEASE);\n'
         '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);',
         'kickOnce half backlight wake',
     )
@@ -690,8 +826,25 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);',
         '        unsigned fbWc=1u;PE_parse_boot_argn("fb-wc",&fbWc,sizeof(fbWc));\n'
         '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,fbWc?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
-        '        if(!mapping && fbWc)mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);',
+        '        if(!mapping && fbWc)mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);\n'
+        '        if(mapping && mapping->getVirtualAddress())__atomic_store_n(&nt01_gop_par_attr,nt01ProbeParAttr(static_cast<uintptr_t>(mapping->getVirtualAddress())),__ATOMIC_RELEASE);',
         'startHardware GOP write-combine',
+    )
+
+    replace_once(
+        '        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);',
+        '        static int skipFlush=-1;\n'
+        '        if(skipFlush<0){unsigned v=0u;PE_parse_boot_argn("fb-skip-flush",&v,sizeof(v));skipFlush=(v==1u)?1:0;}\n'
+        '        if(!skipFlush) {\n'
+        '            uint64_t flStart,flEnd;\n'
+        '            __asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(flStart));\n'
+        '            flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);\n'
+        '            __asm__ volatile("isb\\n\\tmrs %0, cntpct_el0":"=r"(flEnd));\n'
+        '            __atomic_store_n(&nt01_flush_last_ticks,flEnd-flStart,__ATOMIC_RELEASE);\n'
+        '        } else {\n'
+        '            __atomic_store_n(&nt01_flush_last_ticks,0ull,__ATOMIC_RELEASE);\n'
+        '        }',
+        'kickOnce flush_dcache64 timing',
     )
 
     replace_once(

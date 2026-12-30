@@ -59,6 +59,10 @@ extern void nt01_interaction_hint(uint64_t now);
 extern volatile uint32_t nt01_cpufreq_voted_mhz[NT01_EPSS_DOMAIN_COUNT];
 extern volatile uint32_t nt01_gpu_cur_mhz;
 extern volatile uint64_t native_legacy_copy_last;
+extern volatile uint64_t nt01_flush_last_ticks;
+extern volatile uint32_t nt01_gop_par_attr;
+extern volatile uint32_t nt01_copy_kb_last;
+extern volatile uint32_t nt01_usb_stats[6];
 extern int32_t nt01_thermal_cpu_max_deci_c(void);
 
 volatile uint32_t native_touch_stage_req;
@@ -1532,12 +1536,15 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
     const uint32_t lat = __atomic_load_n(&gTouchIrqLatchedCount, __ATOMIC_ACQUIRE);
     const int32_t cpuDc = nt01_thermal_cpu_max_deci_c();
     const int cpuC = (cpuDc == NT01_TEMP_NONE_DC) ? -1 : static_cast<int>(cpuDc / 10);
-    uint64_t copyNs = 0ull;
+    uint64_t copyNs = 0ull, flushNs = 0ull;
     const uint64_t copyTicks = __atomic_load_n(&native_legacy_copy_last, __ATOMIC_RELAXED);
+    const uint64_t flushTicks = __atomic_load_n(&nt01_flush_last_ticks, __ATOMIC_RELAXED);
     if (copyTicks) absolutetime_to_nanoseconds(copyTicks, &copyNs);
+    if (flushTicks) absolutetime_to_nanoseconds(flushTicks, &flushNs);
     const unsigned copyMs = static_cast<unsigned>((copyNs + 500000ULL) / 1000000ULL);
+    const unsigned flushMs = static_cast<unsigned>((flushNs + 500000ULL) / 1000000ULL);
     snprintf(l1, 128,
-             "T22 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
+             "T23 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
              static_cast<unsigned>(native_touch_step), static_cast<int>(native_touch_error),
              static_cast<unsigned>(nt01_touch_spi_mode), gGeniFuseDisabled,
              gChip.id[0], gChip.id[1], gChip.id[2], gChip.id[3], gChip.id[4], gChip.id[5],
@@ -1554,19 +1561,18 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
              gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
              cl, static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y));
     snprintf(l3, 128,
-             "RAW=%02X%02X%02X%02X %02X%02X%02X%02X BL=%d/%d BTN=%X PWR=%d SLP=%u RC=%u HE=%u CPU=%u/%u G=%u CP=%u T=%d",
-             gLastRawPkt[0], gLastRawPkt[1], gLastRawPkt[2], gLastRawPkt[3],
-             gLastRawPkt[4], gLastRawPkt[5], gLastRawPkt[6], gLastRawPkt[7],
+             "MA=%02X FL=%u CP=%u KB=%u BL=%d/%d PWR=%d SLP=%u U=%u/%X CPU=%u/%u G=%u T=%d",
+             static_cast<unsigned>(__atomic_load_n(&nt01_gop_par_attr, __ATOMIC_RELAXED) & 0xffu),
+             flushMs, copyMs,
+             static_cast<unsigned>(__atomic_load_n(&nt01_copy_kb_last, __ATOMIC_RELAXED)),
              static_cast<int>(nt01_backlight_stats[0]), static_cast<int>(nt01_backlight_stats[11]),
-             static_cast<unsigned>(native_buttons_stats[3]),
              static_cast<int>(native_buttons_stats[6]),
              static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_ACQUIRE)),
-             static_cast<unsigned>(__atomic_load_n(&gTouchRecoveries, __ATOMIC_ACQUIRE)),
-             static_cast<unsigned>(__atomic_load_n(&gTouchHidErrors, __ATOMIC_ACQUIRE)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[0], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[4], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[2], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[3], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_mhz, __ATOMIC_RELAXED)),
-             copyMs,
              cpuC);
 }
 

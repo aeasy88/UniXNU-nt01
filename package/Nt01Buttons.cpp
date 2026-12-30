@@ -19,7 +19,7 @@ extern "C" {
 volatile int32_t native_buttons_stats[10];
 volatile uint32_t nt01_gpio_keys_state[2];
 extern volatile uint32_t native_legacy_stage;
-extern volatile uint32_t native_legacy_frame_count;
+extern volatile uint32_t native_legacy_transfer_calls;
 bool nt01_display_is_asleep(void);
 void nt01_display_sleep_request(bool sleep);
 extern volatile uint32_t nt01_diag_overlay_enabled;
@@ -157,7 +157,7 @@ void buttonsThread(void *, wait_result_t) {
         const int pwrDown = ((mask & kReportPower) != 0u) ? 1 : 0;
         const bool displayReady =
             (__atomic_load_n(&native_legacy_stage, __ATOMIC_ACQUIRE) >= 10u) &&
-            (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) > 0u);
+            (__atomic_load_n(&native_legacy_transfer_calls, __ATOMIC_ACQUIRE) > 0u);
         if (!displayReady) {
             pwrReleaseStreak = 0u;
             pwrPressStreak = 0u;
@@ -169,7 +169,7 @@ void buttonsThread(void *, wait_result_t) {
         } else {
             pwrReleaseStreak = 0u;
             if (pwrArmed && !(mask & (kReportVolUp | kReportVolDown))) {
-                if (++pwrPressStreak >= 3u) {
+                if (++pwrPressStreak >= 2u) {
                     pwrArmed = false;
                     pwrPressStreak = 0u;
                     native_buttons_stats[6] = native_buttons_stats[6] + 1;
@@ -184,8 +184,8 @@ void buttonsThread(void *, wait_result_t) {
         const bool bothVol = (mask & (kReportVolUp | kReportVolDown)) == (kReportVolUp | kReportVolDown) &&
                              !(mask & kReportPower);
         if (bothVol) {
-            if (comboTicks < 18u) comboTicks++;
-            if (comboTicks == 18u && !comboFired) {
+            if (comboTicks < 36u) comboTicks++;
+            if (comboTicks == 36u && !comboFired) {
                 comboFired = true;
                 nt01_diag_overlay_toggle();
                 if (__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) != 0u) {
@@ -213,11 +213,11 @@ void buttonsThread(void *, wait_result_t) {
             }
         }
 
-        if ((static_cast<uint32_t>(native_buttons_stats[1]) % 10u) == 0u &&
+        if ((static_cast<uint32_t>(native_buttons_stats[1]) % 20u) == 0u &&
             __atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) != 0u) {
             nt01_diag_overlay_refresh_static();
         }
-        IOSleep(50);
+        IOSleep(25);
     }
 }
 }  // namespace

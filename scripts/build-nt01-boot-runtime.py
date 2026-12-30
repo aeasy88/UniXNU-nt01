@@ -18,8 +18,11 @@ import sys
 import tempfile
 
 SESSION_DAEMON_NAME = 'org.unixnu.nt01-session-defaults.plist'
+DIAG_DAEMON_NAME = 'org.unixnu.nt01-diag-log.plist'
 SESSION_SCRIPT = (
     "/usr/bin/pmset -a displaysleep 0 sleep 0 >/dev/null 2>&1 || :; "
+    "/bin/launchctl enable system/com.openssh.sshd >/dev/null 2>&1 || :; "
+    "/bin/launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist >/dev/null 2>&1 || :; "
     "/usr/bin/defaults write /Library/Preferences/com.apple.screensaver askForPassword -int 0 2>/dev/null || :; "
     "/usr/bin/defaults write /Library/Preferences/com.apple.loginwindow TALLogoutSavesState -bool false 2>/dev/null || :; "
     "/usr/bin/defaults write /Library/Preferences/com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false 2>/dev/null || :; "
@@ -39,12 +42,33 @@ SESSION_SCRIPT = (
     "exit 0"
 )
 
+DIAG_SCRIPT = (
+    "out=/Users/Shared/nt01-perf.txt; tmp=$out.tmp; "
+    "{ "
+    "/bin/date; "
+    "/usr/sbin/sysctl -n kern.nt01_perf_diag 2>/dev/null || :; "
+    "/usr/sbin/sysctl -n kern.nt01_touch_diag 2>/dev/null || :; "
+    "/usr/sbin/ioreg -r -c Nt01UsbOtgStatus -d 1 2>/dev/null || :; "
+    "/bin/ps -A -o pcpu,pmem,pid,comm 2>/dev/null | /usr/bin/sort -nr | /usr/bin/head -n 12 || :; "
+    "} > \"$tmp\" 2>&1 && /bin/mv -f \"$tmp\" \"$out\"; "
+    "exit 0"
+)
+
 
 def session_defaults_job() -> dict:
     return {
         'Label': 'org.unixnu.nt01-session-defaults',
         'RunAtLoad': True,
         'ProgramArguments': ['/bin/sh', '-c', SESSION_SCRIPT],
+    }
+
+
+def diag_log_job() -> dict:
+    return {
+        'Label': 'org.unixnu.nt01-diag-log',
+        'RunAtLoad': True,
+        'StartInterval': 15,
+        'ProgramArguments': ['/bin/sh', '-c', DIAG_SCRIPT],
     }
 
 
@@ -55,6 +79,9 @@ def inject_session_daemon(tree: Path, addon_path: Path) -> None:
         daemons.mkdir(parents=True)
         (daemons / SESSION_DAEMON_NAME).write_bytes(
             plistlib.dumps(session_defaults_job(), fmt=plistlib.FMT_XML)
+        )
+        (daemons / DIAG_DAEMON_NAME).write_bytes(
+            plistlib.dumps(diag_log_job(), fmt=plistlib.FMT_XML)
         )
         candidate = work / 'nt01-session-addon.bin'
         subprocess.run(
@@ -69,7 +96,7 @@ def inject_session_daemon(tree: Path, addon_path: Path) -> None:
             check=True,
         )
         os.replace(candidate, addon_path)
-    print(f'nt01-boot-runtime: merged {SESSION_DAEMON_NAME} into {addon_path}', flush=True)
+    print(f'nt01-boot-runtime: merged {SESSION_DAEMON_NAME} and {DIAG_DAEMON_NAME} into {addon_path}', flush=True)
 
 
 def main() -> int:
