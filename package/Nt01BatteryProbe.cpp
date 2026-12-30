@@ -14,6 +14,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <sys/sysctl.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <mach/kmod.h>
 #include <mach/mach_time.h>
@@ -213,7 +214,7 @@ void battWorker(void *, wait_result_t) {
     uint64_t lastPollNs = 0ull;
     uint8_t msg[NT01_BATTMGR_ENABLE_BYTES];
     for (;;) {
-        assert_wait_timeout(reinterpret_cast<event_t>(&gWakeEvent), THREAD_UNINT, 500u, NSEC_PER_MSEC);
+        assert_wait_timeout(reinterpret_cast<event_t>(&gWakeEvent), THREAD_UNINT, 500u, kMillisecondScale);
         thread_block(THREAD_CONTINUE_NULL);
 
         if (!__atomic_load_n(&gLinkUp, __ATOMIC_ACQUIRE) || !gChan) continue;

@@ -140,7 +140,6 @@ Window gSmemW, gMutex, gIpcc, gAoss, gRsc;
 QcomSmem gSmem;
 QcomSmemPartition gPart;
 QcomSmp2p gP2p;
-int gStopEntry = -1;
 QcomQmp gQmp;
 QcomGlink gGlink;
 bool gGlinkStarted;
@@ -713,7 +712,7 @@ bool startAdsp() {
         return false;
     }
     qcom_smp2p_init_out(&gP2p, reinterpret_cast<volatile uint32_t *>(findItem(kItemOut, nullptr)), 0u, kRemotePid);
-    gStopEntry = qcom_smp2p_add_entry(&gP2p, "master-kernel");
+    (void)qcom_smp2p_add_entry(&gP2p, "master-kernel");
     setStage(StSmp2p);
     if (!attachIrqs()) {
         releaseImage(gDtbImage);

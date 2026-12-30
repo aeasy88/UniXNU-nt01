@@ -6,13 +6,13 @@
 //   - Any absolute VFS path (e.g. /private/var/firmware/qcom/sm8650/nt01/adsp.mbn).
 // Zero weak symbols; compiled in NT01_CPP_SOURCES for clean XNU/IOKit headers.
 #include <IOKit/IOLib.h>
+#include <sys/errno.h>
 #include <sys/fcntl.h>
 #include <sys/kauth.h>
-#include <sys/param.h>
-#include <sys/proc.h>
-#include <sys/systm.h>
+#include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
+#include <sys/vnode_if.h>
 #include <string.h>
 #include "FatVolume.h"
 #include "QcomMdt.h"
@@ -46,7 +46,18 @@ struct FwHandle {
     ModemImage *modem;
 };
 
-PartitionCtx *gPart;
+struct MemCtx {
+    const uint8_t *buf;
+    uint64_t len;
+};
+
+int memRead(void *c, uint64_t off, void *dst, size_t len) {
+    const MemCtx *mc = static_cast<const MemCtx *>(c);
+    if (off > mc->len || len > mc->len - off) return -1;
+    memcpy(dst, mc->buf + off, len);
+    return 0;
+}
+
 FatVolume *gVolume;
 
 int partitionRead(void *context, uint64_t offset, void *to, size_t length) {
@@ -104,7 +115,6 @@ int mountPartition() {
         IOFreeData(v, sizeof(FatVolume));
         return rc;
     }
-    gPart = p;
     gVolume = v;
     return 0;
 }
@@ -143,13 +153,7 @@ int openModem(const char *name, ModemImage **image, uint64_t *size) {
     QcomMdtImage parsed = {};
     bool haveParsed = false;
     if (!rc && usedMdt) {
-        struct MemCtx { const uint8_t *buf; uint64_t len; } ctx = {bytes, headers.size};
-        auto memRead = [](void *c, uint64_t off, void *dst, size_t len) -> int {
-            const MemCtx *mc = static_cast<const MemCtx *>(c);
-            if (off > mc->len || len > mc->len - off) return -1;
-            memcpy(dst, mc->buf + off, len);
-            return 0;
-        };
+        MemCtx ctx = {bytes, headers.size};
         if (qcom_mdt_parse(&parsed, headers.size, memRead, &ctx) == QcomMdtOk) {
             haveParsed = true;
         }
@@ -208,7 +212,7 @@ extern "C" int nt01_fw_open(const char *path, void **handle, uint64_t *size) {
             }
             if (error) {
                 vnode_close(fw->vnode, FREAD, ctx);
-                fw->vnode = NULLVP;
+                fw->vnode = nullptr;
             } else {
                 *size = va.va_data_size;
             }
@@ -233,7 +237,7 @@ extern "C" int nt01_fw_read(void *handle, uint64_t offset, void *to, size_t leng
     while (length) {
         const int want = (length > (1u << 30)) ? (1 << 30) : static_cast<int>(length);
         int resid = want;
-        const int error = vn_rdwr(UIO_READ, fw->vnode, reinterpret_cast<caddr_t>(out), want,
+        const int error = vn_rdwr(UIO_READ, fw->vnode, reinterpret_cast<char *>(out), want,
                                   static_cast<off_t>(offset), UIO_SYSSPACE, IO_NOAUTH,
                                   vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
         if (error) return error;

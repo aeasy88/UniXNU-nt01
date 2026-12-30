@@ -1539,13 +1539,6 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
     const uint32_t lat = __atomic_load_n(&gTouchIrqLatchedCount, __ATOMIC_ACQUIRE);
     const int32_t cpuDc = nt01_thermal_cpu_max_deci_c();
     const int cpuC = (cpuDc == NT01_TEMP_NONE_DC) ? -1 : static_cast<int>(cpuDc / 10);
-    uint64_t copyNs = 0ull, flushNs = 0ull;
-    const uint64_t copyTicks = __atomic_load_n(&native_legacy_copy_last, __ATOMIC_RELAXED);
-    const uint64_t flushTicks = __atomic_load_n(&nt01_flush_last_ticks, __ATOMIC_RELAXED);
-    if (copyTicks) absolutetime_to_nanoseconds(copyTicks, &copyNs);
-    if (flushTicks) absolutetime_to_nanoseconds(flushTicks, &flushNs);
-    const unsigned copyMs = static_cast<unsigned>((copyNs + 500000ULL) / 1000000ULL);
-    const unsigned flushMs = static_cast<unsigned>((flushNs + 500000ULL) / 1000000ULL);
     snprintf(l1, 128,
              "T24 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
              static_cast<unsigned>(native_touch_step), static_cast<int>(native_touch_error),
