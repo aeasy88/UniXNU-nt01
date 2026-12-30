@@ -58,8 +58,8 @@ bool nt01_backlight_is_blanked(void);
 IOReturn nt01_legacy_display_set_sleep(IOService *display, bool sleep);
 void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbStride,
                               uint32_t physW, uint32_t physH, unsigned rot);
-extern volatile uint32_t nt01_display_sleep_state;
-extern volatile uint32_t nt01_display_sleep_reqs;
+volatile uint32_t nt01_display_sleep_state;
+volatile uint32_t nt01_display_sleep_reqs;
 extern volatile uint32_t native_legacy_frame_count;
 bool nt01_display_is_asleep(void);
 void nt01_display_sleep_request(bool sleep);

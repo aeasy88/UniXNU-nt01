@@ -293,6 +293,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('gBootWakeStarted', disp_probe)
         self.assertIn('gUserSleepRequested', disp_probe)
         self.assertIn('nt01-boot-wake', disp_probe)
+        self.assertNotIn('extern volatile uint32_t nt01_display_sleep_state;', disp_probe)
+        self.assertNotIn('extern volatile uint32_t nt01_display_sleep_reqs;', disp_probe)
 
         bl = (PKG / 'Nt01Backlight.cpp').read_text(encoding='utf-8')
         self.assertIn('NT01_GCC_I2CHUB_VOTE0_MASK', bl)
