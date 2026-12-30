@@ -682,7 +682,7 @@ class TestNt01Drivers(unittest.TestCase):
             self.assertIn(tok, wifi_builder)
         driver_builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
         for tok in ('DEVICE / \'scripts/build-nt01-ath12k-wifi.py\'', 'DEVICE / \'drivers/Ath12kWifi\'',
-                    'Ath12k object missing', 'WifiNet.cpp'):
+                    "DEVICE / 'drivers/Ath12kWifi/include'", 'Ath12k object missing', 'WifiNet.cpp'):
             self.assertIn(tok, driver_builder)
         ath_builder = (SCRIPTS / 'build-nt01-ath12k-wifi.py').read_text(encoding='utf-8')
         self.assertIn("Path.cwd() / 'scripts'", ath_builder)

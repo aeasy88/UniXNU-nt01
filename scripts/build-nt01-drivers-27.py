@@ -1415,7 +1415,7 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
         dst = board_dir / (Path(name).stem + '.o')
         extra = cpp_extra
         if name in ('Nt01WifiRuntime.cpp', 'WifiNet.cpp'):
-            extra = cpp_extra + ('-I', str(ROOT / 'drivers/Ath12kWifi/include'))
+            extra = cpp_extra + ('-I', str(DEVICE / 'drivers/Ath12kWifi/include'))
         if name == 'Nt01GpuProbe.cpp':
             extra = cpp_extra + (
                 '-I', str(ROOT / 'build/nt01-adreno750-inc'),
