@@ -171,7 +171,7 @@ namespace {
 static constexpr uint32_t kGpuOppMHz[13] = {
     0u, 231u, 310u, 366u, 422u, 500u, 578u, 629u, 680u, 720u, 770u, 834u, 903u
 };
-volatile uint64_t gGpuInteractionTime = 0ull;
+uint64_t gGpuInteractionTime = 0ull;
 volatile uint32_t gGpuDcvsStarted = 0u;
 void gpuDcvsWorker(void *, wait_result_t);
 

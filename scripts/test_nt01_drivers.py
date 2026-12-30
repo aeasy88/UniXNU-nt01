@@ -525,6 +525,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('gpuDcvsWorker', gpu)
         self.assertIn('nt01_gpu_cur_mhz', gpu)
         self.assertIn('nt01_gpu_interaction_hint', gpu)
+        self.assertIn('uint64_t gGpuInteractionTime = 0ull;', gpu)
+        self.assertNotIn('volatile uint64_t gGpuInteractionTime', gpu)
         self.assertIn('gpu-dcvs', gpu)
         self.assertIn('hotDc >= 850', gpu)
 
