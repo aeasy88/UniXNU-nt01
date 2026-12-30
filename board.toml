@@ -260,7 +260,7 @@ confirm_titles = ["Initialize Data and boot"]
 confirm_args = ["data-reset=1 aks-data-identity=2"]
 
 [payload.runtime]
-tool = "scripts/build-boot-runtime.py"
+tool = "device:scripts/build-nt01-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
 # Adreno 750v2 NativeMetal 3 plugin staged to /Library/GPUBundles via gpu-addon=1.

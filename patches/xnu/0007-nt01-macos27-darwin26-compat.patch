@@ -268,8 +268,8 @@ index 9760c9c..2eadcf0 100644
  		break;
  	case VM_WIMG_WCOMB:
 -		if (is_dram_addr(pa)) {
-+		/* DRAM outside the gDramBase window (more than one physical range) is still managed memory: Normal, not Device. */
-+		if (is_dram_addr(pa) || pa_valid(pa)) {
++		/* Managed DRAM outside gDramBase or NT01 contiguous splash framebuffer (0xe3940000..0xe6440000): Normal-NC, not Device. */
++		if (is_dram_addr(pa) || pa_valid(pa) || (pa >= 0xe3940000ULL && pa < 0xe6440000ULL)) {
  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS

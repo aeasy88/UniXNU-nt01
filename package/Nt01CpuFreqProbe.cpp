@@ -701,12 +701,15 @@ extern "C" int nt01_power_mode(void) {
     return __atomic_load_n(&gPowerMode, __ATOMIC_RELAXED);
 }
 
+extern "C" void nt01_gpu_interaction_hint(uint64_t now);
+
 extern "C" void nt01_interaction_hint(uint64_t now) {
     uint64_t old = __atomic_load_n(&gInteractionStart, __ATOMIC_RELAXED);
     if (now > old && __atomic_compare_exchange_n(&gInteractionStart, &old, now, false,
                                                   __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
         thread_wakeup(reinterpret_cast<event_t>(&gInteractionStart));
     }
+    nt01_gpu_interaction_hint(now);
 }
 
 extern "C" void nt01_cpufreq_probe(void) {

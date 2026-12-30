@@ -178,6 +178,58 @@ void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbSt
 }
 static volatile uint32_t gNt01UserSleep = 0u;
 static bool gNt01LastHudOn = false;
+struct Nt01MapCacheEntry {
+    IOMemoryDescriptor *desc;
+    IOMemoryMap *map;
+    uint64_t len;
+    uint64_t stamp;
+};
+static Nt01MapCacheEntry gNt01MapCache[4];
+static uint64_t gNt01MapCacheSeq = 0ull;
+static void nt01MapCacheClear() {
+    for (unsigned i = 0u; i < 4u; ++i) {
+        OSSafeReleaseNULL(gNt01MapCache[i].map);
+        OSSafeReleaseNULL(gNt01MapCache[i].desc);
+        gNt01MapCache[i].len = 0ull;
+        gNt01MapCache[i].stamp = 0ull;
+    }
+}
+static IOMemoryMap *nt01MapSourceCopyback(IOMemoryDescriptor *memory, uint64_t needLen) {
+    if (!memory) return nullptr;
+    static int cacheOff = -1;
+    if (cacheOff < 0) {
+        unsigned v = 1u;
+        PE_parse_boot_argn("fb-map-cache", &v, sizeof(v));
+        cacheOff = (v == 0u) ? 1 : 0;
+    }
+    const IOOptionBits opts = kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache;
+    if (cacheOff) return memory->map(opts);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        if (gNt01MapCache[i].desc == memory && gNt01MapCache[i].map &&
+            gNt01MapCache[i].map->getVirtualAddress() && gNt01MapCache[i].len >= needLen) {
+            gNt01MapCache[i].stamp = ++gNt01MapCacheSeq;
+            gNt01MapCache[i].map->retain();
+            return gNt01MapCache[i].map;
+        }
+    }
+    IOMemoryMap *m = memory->map(opts);
+    if (m && m->getVirtualAddress() && m->getLength() >= needLen) {
+        unsigned victim = 0u;
+        for (unsigned i = 0u; i < 4u; ++i) {
+            if (!gNt01MapCache[i].map) { victim = i; break; }
+            if (gNt01MapCache[i].stamp < gNt01MapCache[victim].stamp) victim = i;
+        }
+        OSSafeReleaseNULL(gNt01MapCache[victim].map);
+        OSSafeReleaseNULL(gNt01MapCache[victim].desc);
+        memory->retain();
+        m->retain();
+        gNt01MapCache[victim].desc = memory;
+        gNt01MapCache[victim].map = m;
+        gNt01MapCache[victim].len = m->getLength();
+        gNt01MapCache[victim].stamp = ++gNt01MapCacheSeq;
+    }
+    return m;
+}
 static inline bool nt01HudRect(uint32_t logW, uint32_t logH,
                                uint32_t *hx0, uint32_t *hy0, uint32_t *hx1, uint32_t *hy1) {
     if (!__atomic_load_n(&nt01_diag_overlay_enabled, __ATOMIC_ACQUIRE) || logW <= 64u || logH <= 80u) return false;
@@ -635,6 +687,20 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
     )
 
     replace_once(
+        '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);',
+        '        unsigned fbWc=1u;PE_parse_boot_argn("fb-wc",&fbWc,sizeof(fbWc));\n'
+        '        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,fbWc?kIOMapWriteCombineCache:kIOMapInhibitCache);\n'
+        '        if(!mapping && fbWc)mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);',
+        'startHardware GOP write-combine',
+    )
+
+    replace_once(
+        '        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);',
+        '        IOMemoryMap *source=nt01MapSourceCopyback(memory,allocation);',
+        'kickOnce cached copyback surface map',
+    )
+
+    replace_once(
         '        if(!surface->metaCast("IOSurface"))return;',
         '        if(!surface->metaCast("IOSurface"))return;\n'
         '        if(__atomic_load_n(&gNt01UserSleep,__ATOMIC_ACQUIRE)!=0u) {\n'
@@ -690,6 +756,7 @@ static int nt01BlitScaledRotated(volatile void *dst,uint64_t dstLength,uint64_t 
         '                __asm__ volatile("dsb sy" ::: "memory");\n'
         '            }\n'
         '            self->shadowValid=false;\n'
+        '            nt01MapCacheClear();\n'
         '            OriginalLegacyStateRequest st={0,0,0,0,1,{}};\n'
         '            return self->applyStateRequest(&st,false);\n'
         '        }\n'

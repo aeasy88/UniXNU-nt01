@@ -30,6 +30,7 @@
 
 #include "Nt01GpuPowerBoard.h"
 #include "Nt01Hardware.h"
+#include "Nt01Thermal.h"
 
 #include "AdrenoHfi.h"
 #include "AdrenoPM4.h"
@@ -116,6 +117,9 @@ extern volatile int native_gpu_addon_stage;
 extern volatile int native_gpu_addon_status;
 extern volatile int native_gpu_bundle_system_view;
 extern volatile uint32_t native_legacy_frame_count;
+extern bool nt01_display_is_asleep(void);
+extern int32_t nt01_thermal_gpu_deci_c(void);
+extern int32_t nt01_thermal_cpu_max_deci_c(void);
 
 struct Nt01MetalDiagView {
     uint32_t opens, busy, bad, closes, reports, property_reads, foreign_opens, foreign_type;
@@ -156,10 +160,20 @@ boolean_t pmap_valid_address(uint64_t pa);
 unsigned int pmap_cache_attributes(unsigned int pn);
 
 volatile uint32_t nt01_gpu_stats[8];
+volatile uint32_t nt01_gpu_cur_level;
+volatile uint32_t nt01_gpu_cur_mhz;
 void nt01_gpu_dump_diag(const char *tag);
+void nt01_gpu_interaction_hint(uint64_t now);
 }
 
 namespace {
+
+static constexpr uint32_t kGpuOppMHz[13] = {
+    0u, 231u, 310u, 366u, 422u, 500u, 578u, 629u, 680u, 720u, 770u, 834u, 903u
+};
+volatile uint64_t gGpuInteractionTime = 0ull;
+volatile uint32_t gGpuDcvsStarted = 0u;
+void gpuDcvsWorker(void *, wait_result_t);
 
 unsigned bootArg(const char *name, unsigned fallback) {
     unsigned val = fallback;
@@ -1073,6 +1087,116 @@ void startGraphics() {
     IOLog("NT01 GPU: NativeAdreno user-client published (ias=%u oas=%u io_coh=%u owned_coh=%u wc=%u)\n",
           ias, oas, native_adreno_io_coherent, native_adreno_owned_coherent, native_adreno_wc_enabled);
     if (bootArg("gpu-metal", 0u) == 1u) publishMetal();
+    if (bootArg("gpu-dcvs", 1u) != 0u &&
+        __atomic_exchange_n(&gGpuDcvsStarted, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        thread_t dcvsThread = THREAD_NULL;
+        if (kernel_thread_start(gpuDcvsWorker, nullptr, &dcvsThread) == KERN_SUCCESS) {
+            thread_deallocate(dcvsThread);
+        }
+    }
+}
+
+bool gpuVoteLevel(unsigned targetLevel) {
+    if (!gDiag.gx_on) return false;
+    uint32_t gx = 3u;
+    if (gColdDevice.io.read32(gColdDevice.io.cookie, ShengGmuCore, kGxStatus, &gx) || (gx & 3u)) {
+        return false;
+    }
+    unsigned bw = 1u;
+    const unsigned perf = ShengGmuPerfVote(targetLevel, &bw);
+    const uint32_t vote[3] = {1u, perf, bw};
+    uint32_t out[16] = {}, hfiErr = 0u;
+    size_t count = 0u;
+    const AdrenoHfiStatus rc = AdrenoHfiExchange(
+        &gColdDevice.hfi, 30u, vote, 3u, 1000u, hfiWait, out, 16u, &count, &hfiErr);
+    if (rc || hfiErr) return false;
+    __atomic_store_n(&nt01_gpu_cur_level, static_cast<uint32_t>(perf), __ATOMIC_RELEASE);
+    __atomic_store_n(&nt01_gpu_cur_mhz, (perf < 13u) ? kGpuOppMHz[perf] : 0u, __ATOMIC_RELEASE);
+    return true;
+}
+
+void gpuDcvsWorker(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "nt01-gpu-dcvs");
+    const unsigned minLvl = 1u;
+    unsigned maxLvl = bootArg("gpu-dcvs-max", 9u);
+    if (maxLvl < 1u) maxLvl = 1u;
+    if (maxLvl > 12u) maxLvl = 12u;
+    unsigned activeLvl = bootArg("gpu-dcvs-active", 7u);
+    if (activeLvl < minLvl) activeLvl = minLvl;
+    if (activeLvl > maxLvl) activeLvl = maxLvl;
+
+    uint32_t lastFrames = __atomic_load_n(&native_legacy_frame_count, __ATOMIC_RELAXED);
+    uint32_t lastIrqs = __atomic_load_n(&gIrqCount, __ATOMIC_RELAXED);
+    unsigned quietTicks = 0u;
+    unsigned errStreak = 0u;
+    IOLog("NT01 GPU: HFI DCVS started (min=%u active=%u max=%u cur=%uMHz)\n",
+          minLvl, activeLvl, maxLvl, __atomic_load_n(&nt01_gpu_cur_mhz, __ATOMIC_RELAXED));
+
+    for (;;) {
+        assert_wait_timeout(event_t(&gGpuInteractionTime), THREAD_UNINT, 50u, NSEC_PER_MSEC);
+        thread_block(THREAD_CONTINUE_NULL);
+
+        const uint64_t now = mach_absolute_time();
+        const unsigned cur = __atomic_load_n(&nt01_gpu_cur_level, __ATOMIC_ACQUIRE);
+        const uint32_t frames = __atomic_load_n(&native_legacy_frame_count, __ATOMIC_RELAXED);
+        const uint32_t irqs = __atomic_load_n(&gIrqCount, __ATOMIC_RELAXED);
+        const bool busy = (frames != lastFrames) || (irqs != lastIrqs);
+        lastFrames = frames;
+        lastIrqs = irqs;
+
+        unsigned target = cur ? cur : minLvl;
+        if (nt01_display_is_asleep()) {
+            target = minLvl;
+            quietTicks = 0u;
+        } else {
+            const uint64_t lastTouch = __atomic_load_n(&gGpuInteractionTime, __ATOMIC_ACQUIRE);
+            uint64_t touchAgeNs = UINT64_MAX;
+            if (lastTouch != 0ull && now >= lastTouch) {
+                absolutetime_to_nanoseconds(now - lastTouch, &touchAgeNs);
+            }
+            if (touchAgeNs < 1500000000ULL) {
+                target = maxLvl;
+                quietTicks = 0u;
+            } else if (busy) {
+                target = activeLvl;
+                quietTicks = 0u;
+            } else {
+                quietTicks = quietTicks + 1u;
+                if (quietTicks >= 10u && ((quietTicks - 10u) % 5u) == 0u) {
+                    if (cur > 7u) target = 7u;
+                    else if (cur > 4u) target = 4u;
+                    else if (cur > 2u) target = 2u;
+                    else target = minLvl;
+                }
+            }
+        }
+
+        const int32_t gpuDc = nt01_thermal_gpu_deci_c();
+        const int32_t cpuDc = nt01_thermal_cpu_max_deci_c();
+        int32_t hotDc = NT01_TEMP_NONE_DC;
+        if (gpuDc != NT01_TEMP_NONE_DC) hotDc = gpuDc;
+        if (cpuDc != NT01_TEMP_NONE_DC && (hotDc == NT01_TEMP_NONE_DC || cpuDc > hotDc)) hotDc = cpuDc;
+        if (hotDc != NT01_TEMP_NONE_DC) {
+            unsigned cap = maxLvl;
+            if (hotDc >= 850) cap = 3u;
+            else if (hotDc >= 780) cap = 5u;
+            else if (hotDc >= 720) cap = 7u;
+            if (target > cap) target = cap;
+        }
+
+        if (target != cur) {
+            if (gpuVoteLevel(target)) {
+                errStreak = 0u;
+            } else {
+                errStreak = errStreak + 1u;
+                if (errStreak >= 5u) {
+                    IOLog("NT01 GPU: HFI DCVS stopped after %u errors\n", errStreak);
+                    break;
+                }
+            }
+        }
+    }
+    thread_terminate(current_thread());
 }
 
 void finishGpuWorker() {
@@ -1279,7 +1403,7 @@ void gpuWorker(void *arg, wait_result_t) {
     gio.barrier(gio.cookie);
 
     unsigned bw = 1u;
-    const unsigned perf = ShengGmuPerfVote(bootArg("gpu-perf", 1u), &bw);
+    const unsigned perf = ShengGmuPerfVote(bootArg("gpu-perf", 4u), &bw);
     const uint32_t vote[3] = {1u, perf, bw};
     uint32_t out[16] = {}, hfiErr = 0;
     size_t count = 0;
@@ -1307,6 +1431,10 @@ void gpuWorker(void *arg, wait_result_t) {
     const bool gxOn = (polls <= 100u) && !(gxAfter & 3u);
     gDiag.gx_on = gxOn ? 1u : 0u;
     gDiag.gx_after = gxAfter;
+    if (gxOn) {
+        __atomic_store_n(&nt01_gpu_cur_level, static_cast<uint32_t>(perf), __ATOMIC_RELEASE);
+        __atomic_store_n(&nt01_gpu_cur_mhz, (perf < 13u) ? kGpuOppMHz[perf] : 0u, __ATOMIC_RELEASE);
+    }
     IOLog("NT01 GPU: GX power=%u polls=%u gx=0x%x perf=%u/%u\n", gxOn ? 1u : 0u, polls, gxAfter, perf, bw);
     if (gxOn && gMode >= 9u) startGraphics();
     finishGpuWorker();
@@ -1337,6 +1465,14 @@ extern "C" void nt01_gpu_dump_diag(const char *tag) {
           native_adreno_metal_diag.last_selector, native_adreno_metal_diag.last_status,
           native_adreno_metal_diag.marks_total, native_adreno_mount_fail[0], native_adreno_mount_fail[1],
           native_adreno_metal_diag.report, native_adreno_metal_diag.report2);
+}
+
+extern "C" void nt01_gpu_interaction_hint(uint64_t now) {
+    uint64_t old = __atomic_load_n(&gGpuInteractionTime, __ATOMIC_RELAXED);
+    if (now > old && __atomic_compare_exchange_n(&gGpuInteractionTime, &old, now, false,
+                                                  __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        thread_wakeup(reinterpret_cast<event_t>(&gGpuInteractionTime));
+    }
 }
 
 extern "C" void nt01_gpu_power_probe(void) {

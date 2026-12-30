@@ -61,6 +61,7 @@ void nt01_diag_overlay_render(volatile void *fb, uint64_t fbBytes, uint64_t fbSt
 volatile uint32_t nt01_display_sleep_state;
 volatile uint32_t nt01_display_sleep_reqs;
 extern volatile uint32_t native_legacy_frame_count;
+void nt01_hid_pulse_wake(void);
 bool nt01_display_is_asleep(void);
 void nt01_display_sleep_request(bool sleep);
 }
@@ -104,6 +105,7 @@ bool bootWakeTryOnce(const char *tag, bool onlyIfStalled) {
     if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
         root->requestUserActive(display ? display : IOService::getPlatform(), tag);
     }
+    nt01_hid_pulse_wake();
     return true;
 }
 
@@ -658,6 +660,7 @@ void nt01_display_sleep_request(bool sleep) {
         if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
             root->requestUserActive(display ? display : IOService::getPlatform(), "nt01-power-wake");
         }
+        nt01_hid_pulse_wake();
     }
 }
 

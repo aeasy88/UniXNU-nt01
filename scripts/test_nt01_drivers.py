@@ -345,8 +345,8 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('kTouchEventReadBytes', touch)
         self.assertIn('reportBuf', touch)
         self.assertIn('consumeIrqEdge', touch)
-        self.assertIn('CPU=%u/%u T=%d', touch)
-        self.assertIn('T21 TCH', touch)
+        self.assertIn('CPU=%u/%u G=%u CP=%u T=%d', touch)
+        self.assertIn('T22 TCH', touch)
         self.assertNotIn('if (!rawLatched && !irqLow', touch)
 
         stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
@@ -503,6 +503,61 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('0x85u, NT01_HID_POINTER_REPORT_ID', src)
         self.assertIn('0x26u, 0x50u, 0x46u', src)  # 18000 logical X max for stylus
         self.assertIn('0x26u, 0x80u, 0x70u', src)  # 28800 logical Y max for stylus
+        self.assertIn('NT01_HID_WAKE_REPORT_ID', src)
+        self.assertIn('0x09u, 0x83u', src)
+        self.assertIn('nt01_hid_wake_report', src)
+        hid_hdr = (PKG / 'Nt01Hid.h').read_text(encoding='utf-8')
+        self.assertIn('#define NT01_HID_WAKE_REPORT_ID         5u', hid_hdr)
+        self.assertIn('#define NT01_HID_WAKE_BYTES             2u', hid_hdr)
+
+    def test_test22_wc_dcvs_wake_and_session_defaults(self) -> None:
+        patch_text = (REPO / 'patches/xnu/0007-nt01-macos27-darwin26-compat.patch').read_text(encoding='utf-8')
+        self.assertIn('pa >= 0xe3940000ULL && pa < 0xe6440000ULL', patch_text)
+
+        builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
+        self.assertIn('fb-wc', builder)
+        self.assertIn('kIOMapWriteCombineCache', builder)
+        self.assertIn('fb-map-cache', builder)
+        self.assertIn('nt01MapSourceCopyback', builder)
+        self.assertIn('nt01MapCacheClear', builder)
+
+        gpu = (PKG / 'Nt01GpuProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('gpuDcvsWorker', gpu)
+        self.assertIn('nt01_gpu_cur_mhz', gpu)
+        self.assertIn('nt01_gpu_interaction_hint', gpu)
+        self.assertIn('gpu-dcvs', gpu)
+        self.assertIn('hotDc >= 850', gpu)
+
+        cpufreq = (PKG / 'Nt01CpuFreqProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_gpu_interaction_hint(now);', cpufreq)
+
+        touch = (PKG / 'Nt01TouchProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_hid_pulse_wake', touch)
+        self.assertIn('T22 TCH', touch)
+        self.assertIn('G=%u CP=%u', touch)
+        self.assertIn('kHidWake', touch)
+
+        disp = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
+        self.assertGreaterEqual(disp.count('nt01_hid_pulse_wake();'), 2)
+
+        bl = (PKG / 'Nt01Backlight.cpp').read_text(encoding='utf-8')
+        self.assertIn('scheduleWakeTimer(500000u)', bl)
+
+        import tomllib
+        board = tomllib.loads((REPO / 'board.toml').read_text(encoding='utf-8'))
+        self.assertEqual(board['payload']['runtime']['tool'], 'device:scripts/build-nt01-boot-runtime.py')
+
+        spec = importlib.util.spec_from_file_location('nt01_runtime', SCRIPTS / 'build-nt01-boot-runtime.py')
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        job = mod.session_defaults_job()
+        self.assertEqual(job['Label'], 'org.unixnu.nt01-session-defaults')
+        self.assertTrue(job['RunAtLoad'])
+        script_text = job['ProgramArguments'][2]
+        self.assertIn('autoLoginUserScreenLocked -bool false', script_text)
+        self.assertIn('pmset -a displaysleep 0 sleep 0', script_text)
+        self.assertIn('killall -TERM loginwindow', script_text)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'

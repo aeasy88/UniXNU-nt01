@@ -27,6 +27,10 @@
 #define NT01_HID_POINTER_BYTES          6u
 #define NT01_HID_POINTER_MAX            32767u
 
+#define NT01_HID_WAKE_REPORT_ID         5u
+#define NT01_HID_WAKE_PAYLOAD_BYTES     1u
+#define NT01_HID_WAKE_BYTES             2u
+
 struct nt01_hid_contact {
     uint8_t id;
     uint8_t active;
@@ -47,6 +51,8 @@ extern const uint8_t nt01_hid_pen_landscape_descriptor[];
 extern const unsigned nt01_hid_pen_landscape_descriptor_bytes;
 extern const uint8_t nt01_hid_pointer_descriptor[];
 extern const unsigned nt01_hid_pointer_descriptor_bytes;
+extern const uint8_t nt01_hid_wake_descriptor[];
+extern const unsigned nt01_hid_wake_descriptor_bytes;
 
 unsigned nt01_hid_consumer_report(uint32_t mask, uint8_t *report, size_t bytes);
 unsigned nt01_hid_touch_report(const struct nt01_hid_contact *contacts, unsigned count,
@@ -57,6 +63,7 @@ unsigned nt01_hid_pen_report(int in_range, int tip, int barrel1, int barrel2,
                              uint8_t *report, size_t bytes);
 unsigned nt01_hid_pointer_report(int down, uint16_t x, uint16_t y,
                                  uint8_t *report, size_t bytes);
+unsigned nt01_hid_wake_report(int down, uint8_t *report, size_t bytes);
 unsigned nt01_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id);
 
 void nt01_rotate_point(unsigned rot, unsigned raw_x, unsigned raw_y,

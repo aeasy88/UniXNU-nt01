@@ -140,12 +140,22 @@ const uint8_t nt01_hid_pointer_descriptor[] = {
     0xC0u, 0xC0u,
 };
 
+/* System Control (0x01/0x80) -> System Wake Up (0x83), Report ID 5, 2 bytes. */
+const uint8_t nt01_hid_wake_descriptor[] = {
+    0x05u, 0x01u, 0x09u, 0x80u, 0xA1u, 0x01u,
+    0x85u, NT01_HID_WAKE_REPORT_ID,
+    0x09u, 0x83u, 0x15u, 0x00u, 0x25u, 0x01u, 0x75u, 0x01u, 0x95u, 0x01u, 0x81u, 0x02u,
+    0x75u, 0x07u, 0x95u, 0x01u, 0x81u, 0x03u,
+    0xC0u,
+};
+
 const unsigned nt01_hid_consumer_descriptor_bytes = (unsigned)sizeof(nt01_hid_consumer_descriptor);
 const unsigned nt01_hid_touch_descriptor_bytes = (unsigned)sizeof(nt01_hid_touch_descriptor);
 const unsigned nt01_hid_touch_landscape_descriptor_bytes = (unsigned)sizeof(nt01_hid_touch_landscape_descriptor);
 const unsigned nt01_hid_pen_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_descriptor);
 const unsigned nt01_hid_pen_landscape_descriptor_bytes = (unsigned)sizeof(nt01_hid_pen_landscape_descriptor);
 const unsigned nt01_hid_pointer_descriptor_bytes = (unsigned)sizeof(nt01_hid_pointer_descriptor);
+const unsigned nt01_hid_wake_descriptor_bytes = (unsigned)sizeof(nt01_hid_wake_descriptor);
 
 struct bit_writer {
     uint8_t *report;
@@ -244,6 +254,13 @@ unsigned nt01_hid_pointer_report(int down, uint16_t x, uint16_t y,
     report[4] = (uint8_t)(y & 0xFFu);
     report[5] = (uint8_t)(y >> 8);
     return NT01_HID_POINTER_BYTES;
+}
+
+unsigned nt01_hid_wake_report(int down, uint8_t *report, size_t bytes) {
+    if (!report || bytes < NT01_HID_WAKE_BYTES) return 0u;
+    report[0] = NT01_HID_WAKE_REPORT_ID;
+    report[1] = down ? 1u : 0u;
+    return NT01_HID_WAKE_BYTES;
 }
 
 void nt01_rotate_point(unsigned rot, unsigned raw_x, unsigned raw_y,

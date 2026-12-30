@@ -559,8 +559,8 @@ extern "C" void sheng_display_standby_notify(bool off) {
             if (__atomic_compare_exchange_n(&gWakeFramesRemaining, &expected, 2u,
                                             false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 nt01_backlight_stats[9] = nt01_backlight_stats[9] + 1;
-                // Wait for 2 rotated frames to land in GOP DRAM, with a 350 ms fallback deadline.
-                self->scheduleWakeTimer(350000u);
+                // Wait for 2 rotated frames to land in GOP DRAM, with a 500 ms fallback deadline.
+                self->scheduleWakeTimer(500000u);
             }
         }
     }
