@@ -189,6 +189,8 @@ timeout = 3
 # Test 23 switches usb=3 (AppleUSBXDCI Device mode; usb=2 remains available for Host mode).
 # Test 24 restores usb=2 Host mode (macOS 27.3 has no lockdownd), boots ADSP from modem_a
 # for PMIC GLINK real battery/charging (adsp=2), and trains WCN7850 PCIe0 link (wifi=2).
+# Test 25 enables the Ath12k mission path after the link probe: Apps-SMMU pass-through,
+# contiguous DMA, PCI MSI programming, Apple80211/en0 forwarding and wpa_supplicant.
 kernel_args = [
   "serial=3",
   "debug=0x14e",
@@ -237,7 +239,7 @@ kernel_args = [
   "buttons=1",
   "usb=2",
   "adsp=2",
-  "wifi=2",
+  "wifi=3",
   "battery=1",
   "cpufreq=4",
   "thermal=1",
@@ -268,6 +270,10 @@ confirm_args = ["data-reset=1 aks-data-identity=2"]
 tool = "device:scripts/build-nt01-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
+# Stage the pinned WCN7850 firmware and signed native supplicant into the Data addon.
+wifi_tool = "scripts/build-nt01-wifi-userspace.py"
+wifi_target = "macos27"
+wifi_bin_prefix = "bin"
 # Adreno 750v2 NativeMetal 3 plugin staged to /Library/GPUBundles via gpu-addon=1.
 gpu_addon = true
 data_seed_tool = "scripts/make-macos-data-seed.py"

@@ -4,7 +4,7 @@
 //   0  disabled
 //   1  read-only TLMM / ownership snapshot
 //   2  RPMh 7-rail power + GCC/PHY clocks + 114-word QMP PHY + LTSSM L0 + BAR0 + BHI/MHI probe
-//      (keeps PCI Bus Master bit 2 cleared until Ath12k + SMMU arena land in Test 25)
+//   3  Test 25: configure Apps-SMMU SID 0x1400/0x1401, contiguous DMA, MSI and start Ath12k
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -23,6 +23,7 @@ IOLock *nt01_rpmh_tcs2_lock(void);
 uint32_t nt01_rpmh_irq_update(uintptr_t address, uint32_t mask, uint32_t value);
 void nt01_gcc_vote_lock(void);
 void nt01_gcc_vote_unlock(void);
+int nt01_wifi_runtime_start(void);
 
 // [0] stage/step, [1] wl_rst_ctl, [2] wl_rst_io, [3] owners, [4] ep ven/dev,
 // [5] parf_base, [6] rails_ok_cnt, [7] clocks_mask, [8] phy_status, [9] ltssm,
@@ -71,6 +72,7 @@ bool waitMask(const Window &w, unsigned off, uint32_t mask, uint32_t exp, unsign
 struct sysctl_oid gWifiDiagOid;
 int gWifiDiagRegistered;
 volatile uint32_t gStarted;
+volatile uint32_t gWifiMode;
 
 int wifiDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
     char buf[280];
@@ -268,6 +270,15 @@ void enumerateEndpoint(const Window &dbi) {
                             IOSleep(5);
                         }
                     }
+                    if (__atomic_load_n(&gWifiMode, __ATOMIC_ACQUIRE) >= 3u &&
+                        __atomic_load_n(&nt01_wifi_stats[0], __ATOMIC_ACQUIRE) == 13u) {
+                        const int runtime = nt01_wifi_runtime_start();
+                        if (runtime) {
+                            IOLog("NT01 WiFi: Ath12k runtime start failed %d\n", runtime);
+                        } else {
+                            __atomic_store_n(&nt01_wifi_stats[0], 14u, __ATOMIC_RELEASE);
+                        }
+                    }
                 }
             } else {
                 wr32(cfg, 4u, cmd);
@@ -414,6 +425,7 @@ done:
 void wifiWorker(void *arg, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-wifi");
     const unsigned mode = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
+    __atomic_store_n(&gWifiMode, mode, __ATOMIC_RELEASE);
     (void)nt01_wcn_power_get(NT01_WCN_WLAN);
     __atomic_store_n(&nt01_wifi_stats[3], nt01_wcn_power_owners(), __ATOMIC_RELEASE);
     __atomic_store_n(&nt01_wifi_stats[5], static_cast<uint32_t>(NT01_PCIE0_PARF_BASE), __ATOMIC_RELEASE);

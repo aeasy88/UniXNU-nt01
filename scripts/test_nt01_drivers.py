@@ -117,13 +117,15 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('buttons=1', board['payload']['kernel_args'])
         self.assertIn('usb=2', board['payload']['kernel_args'])
         self.assertIn('adsp=2', board['payload']['kernel_args'])
-        self.assertIn('wifi=2', board['payload']['kernel_args'])
+        self.assertIn('wifi=3', board['payload']['kernel_args'])
         self.assertIn('cpufreq=4', board['payload']['kernel_args'])
         self.assertIn('thermal=1', board['payload']['kernel_args'])
         self.assertIn('aks-screen-lock=0', board['payload']['kernel_args'])
         self.assertIn('vc-text=1', board['payload']['kernel_args'])
         self.assertNotIn('exec-log=1', board['payload']['kernel_args'])
         self.assertTrue(board['payload']['runtime']['gpu_addon'])
+        self.assertEqual(board['payload']['runtime']['wifi_target'], 'macos27')
+        self.assertEqual(board['payload']['runtime']['wifi_tool'], 'scripts/build-nt01-wifi-userspace.py')
         self.assertIn('-v', board['payload']['kernel_args'])
         self.assertIn('native-source-storage=1', board['payload']['kernel_args'])
         self.assertIn('native-ufs-root=1', board['payload']['kernel_args'])
@@ -652,6 +654,35 @@ class TestNt01Drivers(unittest.TestCase):
         rt = (SCRIPTS / 'build-nt01-boot-runtime.py').read_text(encoding='utf-8')
         for tok in ('kern.nt01_adsp_diag', 'kern.nt01_battery_diag', 'kern.nt01_wifi_diag'):
             self.assertIn(tok, rt)
+
+    def test_test25_ath12k_smmu_msi_and_apple80211_chain(self) -> None:
+        modules = (REPO / '.gitmodules').read_text(encoding='utf-8')
+        self.assertIn('path = drivers/Ath12kWifi', modules)
+        self.assertTrue((REPO / 'drivers/Ath12kWifi').is_dir())
+
+        runtime = (PKG / 'Nt01WifiRuntime.cpp').read_text(encoding='utf-8')
+        for tok in (
+            'NT01_PCIE0_SID_ROOT', 'NT01_PCIE0_SID_RADIO', 'IOBufferMemoryDescriptor',
+            'nw_wifi_start', 'nw_wifi_control_transport_set', 'ctl_register',
+            'enableMsi', 'cfgWrite(4, 2, command | 6u)',
+        ):
+            self.assertIn(tok, runtime)
+
+        ethernet = (PKG / 'Nt01Ethernet.cpp').read_text(encoding='utf-8')
+        for tok in ('IOClassNameOverride', 'NT01_SIOCSA80211', 'nt01_ethernet_wifi_attach'):
+            self.assertIn(tok, ethernet)
+
+        firmware = json.loads((REPO / 'firmware/wcn7850/manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(firmware['revision'], 'a4ce85e98a33fa1021c31d1887fc2dffed27e8dd')
+        self.assertEqual(firmware['files']['amss.bin']['bytes'], 6090816)
+        self.assertEqual(firmware['files']['board-2.bin']['bytes'], 2431960)
+
+        wifi_builder = (SCRIPTS / 'build-nt01-wifi-userspace.py').read_text(encoding='utf-8')
+        for tok in ('NT01_WIFI_FIRMWARE_PREFIX', 'nt01_wifi_bdf', 'build-supplicant.py', '-Dsheng', '-ien0'):
+            self.assertIn(tok, wifi_builder)
+        driver_builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
+        for tok in ('build-nt01-ath12k-wifi.py', 'Ath12k object missing', 'WifiNet.cpp'):
+            self.assertIn(tok, driver_builder)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'
