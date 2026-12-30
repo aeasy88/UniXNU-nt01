@@ -142,7 +142,7 @@ Nt01Battmgr gBm;
 volatile uint32_t gLinkUp;
 volatile uint32_t gNeedEnable;
 volatile uint32_t gNeedPublish;
-volatile uint32_t gWakeEvent;
+uint32_t gWakeEvent;
 int gLastExternal = -1;
 struct sysctl_oid gBattDiagOid;
 int gBattDiagRegistered;

@@ -145,7 +145,7 @@ QcomGlink gGlink;
 bool gGlinkStarted;
 QcomRscLayout gLayout;
 QcomRpmhResource gLcx, gLmx;
-volatile uint32_t gPending;
+uint32_t gPending;
 uint32_t gSlave;
 bool gHandedOver;
 volatile uint32_t gPrepared;
