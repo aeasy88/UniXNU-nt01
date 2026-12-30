@@ -118,6 +118,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('usb=2', board['payload']['kernel_args'])
         self.assertIn('cpufreq=4', board['payload']['kernel_args'])
         self.assertIn('thermal=1', board['payload']['kernel_args'])
+        self.assertIn('aks-screen-lock=0', board['payload']['kernel_args'])
         self.assertIn('vc-text=1', board['payload']['kernel_args'])
         self.assertNotIn('exec-log=1', board['payload']['kernel_args'])
         self.assertTrue(board['payload']['runtime']['gpu_addon'])
@@ -280,7 +281,13 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('nt01_diag_overlay_toggle', btns)
         self.assertIn('nt01_diag_overlay_refresh_static', btns)
         self.assertIn('nt01_interaction_hint', btns)
+        self.assertIn('pwrReleaseStreak', btns)
+        self.assertIn('pwrPressStreak', btns)
+        self.assertIn('native_legacy_frame_count', btns)
         self.assertNotIn('requestUserActive', btns)
+
+        spmi = (PKG / 'Nt01Spmi.h').read_text(encoding='utf-8')
+        self.assertIn('dsb sy', spmi)
 
         disp_probe = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
         self.assertIn('nt01_display_sleep_request', disp_probe)
@@ -290,9 +297,11 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('nt01_diag_overlay_swap_gen', disp_probe)
         self.assertIn('nt01_diag_overlay_refresh_static', disp_probe)
         self.assertIn('bootWakeWorker', disp_probe)
+        self.assertIn('bootWakeTryOnce', disp_probe)
         self.assertIn('gBootWakeStarted', disp_probe)
         self.assertIn('gUserSleepRequested', disp_probe)
         self.assertIn('nt01-boot-wake', disp_probe)
+        self.assertIn('nt01-boot-wake-3', disp_probe)
         self.assertNotIn('extern volatile uint32_t nt01_display_sleep_state;', disp_probe)
         self.assertNotIn('extern volatile uint32_t nt01_display_sleep_reqs;', disp_probe)
 
@@ -337,7 +346,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('reportBuf', touch)
         self.assertIn('consumeIrqEdge', touch)
         self.assertIn('CPU=%u/%u T=%d', touch)
-        self.assertIn('T20 TCH', touch)
+        self.assertIn('T21 TCH', touch)
         self.assertNotIn('if (!rawLatched && !irqLow', touch)
 
         stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')

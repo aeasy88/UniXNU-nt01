@@ -79,27 +79,48 @@ bool unitRotationAdded;
 volatile uint32_t gBootWakeStarted = 0u;
 volatile uint32_t gUserSleepRequested = 0u;
 
+bool bootWakeTryOnce(const char *tag, bool onlyIfStalled) {
+    if (!gDisplaySleepLock) return false;
+    IOLockLock(gDisplaySleepLock);
+    if (__atomic_load_n(&gUserSleepRequested, __ATOMIC_ACQUIRE) != 0u) {
+        IOLockUnlock(gDisplaySleepLock);
+        return false;
+    }
+    const bool asleep = nt01_display_is_asleep();
+    const bool stalled = (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) == 0u) || asleep;
+    if (onlyIfStalled && !stalled) {
+        IOLockUnlock(gDisplaySleepLock);
+        return true;
+    }
+    IOService *display = activeLegacyDisplay;
+    if (asleep && display) {
+        const IOReturn rc = nt01_legacy_display_set_sleep(display, false);
+        if (rc == kIOReturnSuccess) {
+            __atomic_store_n(&nt01_display_sleep_state, 0u, __ATOMIC_RELEASE);
+            nt01_display_sleep_reqs = nt01_display_sleep_reqs + 1u;
+        }
+    }
+    IOLockUnlock(gDisplaySleepLock);
+    if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+        root->requestUserActive(display ? display : IOService::getPlatform(), tag);
+    }
+    return true;
+}
+
 void bootWakeWorker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "nt01-boot-wake");
     IOSleep(1500);
-    if (__atomic_load_n(&gUserSleepRequested, __ATOMIC_ACQUIRE) == 0u) {
-        if (nt01_display_is_asleep()) {
-            nt01_display_sleep_request(false);
-        } else if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
-            root->requestUserActive(activeLegacyDisplay ? activeLegacyDisplay : IOService::getPlatform(),
-                                    "nt01-boot-wake");
-        }
+    if (!bootWakeTryOnce("nt01-boot-wake-1", false)) {
+        thread_terminate(current_thread());
+        return;
     }
-    IOSleep(2500);
-    if (__atomic_load_n(&gUserSleepRequested, __ATOMIC_ACQUIRE) == 0u &&
-        (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) == 0u || nt01_display_is_asleep())) {
-        if (nt01_display_is_asleep()) {
-            nt01_display_sleep_request(false);
-        } else if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
-            root->requestUserActive(activeLegacyDisplay ? activeLegacyDisplay : IOService::getPlatform(),
-                                    "nt01-boot-wake-2");
-        }
+    IOSleep(3500);
+    if (!bootWakeTryOnce("nt01-boot-wake-2", true)) {
+        thread_terminate(current_thread());
+        return;
     }
+    IOSleep(5000);
+    (void)bootWakeTryOnce("nt01-boot-wake-3", true);
     thread_terminate(current_thread());
 }
 
@@ -619,11 +640,11 @@ bool nt01_display_is_asleep(void) {
 }
 
 void nt01_display_sleep_request(bool sleep) {
+    if (!gDisplaySleepLock) return;
+    IOLockLock(gDisplaySleepLock);
     if (sleep) {
         __atomic_store_n(&gUserSleepRequested, 1u, __ATOMIC_RELEASE);
     }
-    if (!gDisplaySleepLock) return;
-    IOLockLock(gDisplaySleepLock);
     IOService *display = activeLegacyDisplay;
     if (display) {
         const IOReturn rc = nt01_legacy_display_set_sleep(display, sleep);

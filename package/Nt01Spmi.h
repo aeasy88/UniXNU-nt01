@@ -49,6 +49,7 @@ static inline int nt01_spmi_read8(volatile uint32_t *obs, const struct nt01_spmi
     volatile uint32_t *ch = obs + (NT01_SPMI_OBS_EE_STRIDE * (uint32_t)a->ee +
                                    NT01_SPMI_OBS_STRIDE * (uint32_t)apid) / 4u;
     ch[NT01_SPMI_CMD / 4u] = nt01_spmi_cmd(NT01_SPMI_OP_EXT_READL, reg, 0u);
+    __asm__ volatile("dsb sy" ::: "memory");
     const int rc = nt01_spmi_wait(ch);
     if (rc) return rc;
     *out = (uint8_t)ch[NT01_SPMI_RDATA0 / 4u];
@@ -58,7 +59,9 @@ static inline int nt01_spmi_read8(volatile uint32_t *obs, const struct nt01_spmi
 static inline int nt01_spmi_write8(volatile uint32_t *chn, int apid, uint8_t reg, uint8_t val) {
     volatile uint32_t *ch = chn + (NT01_SPMI_CHNL_STRIDE * (uint32_t)apid) / 4u;
     ch[NT01_SPMI_WDATA0 / 4u] = val;
+    __asm__ volatile("dsb sy" ::: "memory");
     ch[NT01_SPMI_CMD / 4u] = nt01_spmi_cmd(NT01_SPMI_OP_EXT_WRITEL, reg, 0u);
+    __asm__ volatile("dsb sy" ::: "memory");
     return nt01_spmi_wait(ch);
 }
 

@@ -185,6 +185,7 @@ timeout = 3
 # waits behind live Adreno fence publication.
 # Test 20 enables cpufreq=4, thermal=1, rotated dirty-tile 64-bit scanout,
 # low-latency touch + CPU interaction boost, and one-shot boot wake.
+# Test 21 adds aks-screen-lock=0 and hardens SPMI dsb sy + Power button debounce.
 kernel_args = [
   "serial=3",
   "debug=0x14e",
@@ -217,6 +218,7 @@ kernel_args = [
   "ca-triple-buffer=1",
   "aks=1",
   "aks-sls=3",
+  "aks-screen-lock=0",
   "aks-data-identity=2",
   "apfs-boot-shim=1",
   "timebase-hz=24000000",

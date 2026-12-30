@@ -18,6 +18,8 @@
 extern "C" {
 volatile int32_t native_buttons_stats[10];
 volatile uint32_t nt01_gpio_keys_state[2];
+extern volatile uint32_t native_legacy_stage;
+extern volatile uint32_t native_legacy_frame_count;
 bool nt01_display_is_asleep(void);
 void nt01_display_sleep_request(bool sleep);
 extern volatile uint32_t nt01_diag_overlay_enabled;
@@ -75,10 +77,12 @@ int findApid(uint32_t ppid) {
     return fallback;
 }
 
-uint32_t sampleButtons() {
+uint32_t sampleButtons(uint8_t *outPon) {
     uint8_t pon = 0u, gpio = 0xffu;
     uint32_t mask = 0u;
+    if (outPon) *outPon = 0u;
     if (!nt01_spmi_read8(gObs.va, &gArb, gPon, kRtSts, &pon)) {
+        if (outPon) *outPon = pon;
         if (pon & kPowerBit) mask |= kReportPower;
         if (pon & kResinBit) mask |= kReportVolDown;
     } else {
@@ -141,24 +145,41 @@ void buttonsThread(void *, wait_result_t) {
     }
     uint32_t lastMask = 0u;
     uint32_t lastVolMask = 0u;
-    int prevPwr = -1;
+    unsigned pwrReleaseStreak = 0u;
+    unsigned pwrPressStreak = 0u;
     bool pwrArmed = false;
     unsigned comboTicks = 0u;
     bool comboFired = false;
     for (;;) {
-        const uint32_t mask = sampleButtons();
+        uint8_t rawPon = 0u;
+        const uint32_t mask = sampleButtons(&rawPon);
         native_buttons_stats[1] = native_buttons_stats[1] + 1;
         const int pwrDown = ((mask & kReportPower) != 0u) ? 1 : 0;
-        if (prevPwr == pwrDown) {
-            if (!pwrDown) {
-                pwrArmed = true;
-            } else if (pwrArmed && !(mask & (kReportVolUp | kReportVolDown))) {
-                pwrArmed = false;
-                native_buttons_stats[6] = native_buttons_stats[6] + 1;
-                nt01_display_sleep_request(!nt01_display_is_asleep());
+        const bool displayReady =
+            (__atomic_load_n(&native_legacy_stage, __ATOMIC_ACQUIRE) >= 10u) &&
+            (__atomic_load_n(&native_legacy_frame_count, __ATOMIC_ACQUIRE) > 0u);
+        if (!displayReady) {
+            pwrReleaseStreak = 0u;
+            pwrPressStreak = 0u;
+            pwrArmed = false;
+        } else if (!pwrDown) {
+            pwrPressStreak = 0u;
+            if (pwrReleaseStreak < 4u) ++pwrReleaseStreak;
+            if (pwrReleaseStreak >= 4u) pwrArmed = true;
+        } else {
+            pwrReleaseStreak = 0u;
+            if (pwrArmed && !(mask & (kReportVolUp | kReportVolDown))) {
+                if (++pwrPressStreak >= 3u) {
+                    pwrArmed = false;
+                    pwrPressStreak = 0u;
+                    native_buttons_stats[6] = native_buttons_stats[6] + 1;
+                    native_buttons_stats[7] = static_cast<int32_t>(rawPon);
+                    nt01_display_sleep_request(!nt01_display_is_asleep());
+                }
+            } else if ((mask & (kReportVolUp | kReportVolDown)) != 0u) {
+                pwrPressStreak = 0u;
             }
         }
-        prevPwr = pwrDown;
 
         const bool bothVol = (mask & (kReportVolUp | kReportVolDown)) == (kReportVolUp | kReportVolDown) &&
                              !(mask & kReportPower);
