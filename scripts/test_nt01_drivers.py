@@ -684,6 +684,8 @@ class TestNt01Drivers(unittest.TestCase):
         for tok in ('DEVICE / \'scripts/build-nt01-ath12k-wifi.py\'', 'DEVICE / \'drivers/Ath12kWifi\'',
                     'Ath12k object missing', 'WifiNet.cpp'):
             self.assertIn(tok, driver_builder)
+        ath_builder = (SCRIPTS / 'build-nt01-ath12k-wifi.py').read_text(encoding='utf-8')
+        self.assertIn("Path.cwd() / 'scripts'", ath_builder)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'

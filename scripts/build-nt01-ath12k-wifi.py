@@ -5,6 +5,9 @@ import hashlib, json, shlex, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# This device script is launched from the pinned UniXNU core checkout during
+# CI; kernel_target.py is provided by that checkout's scripts directory.
+sys.path.insert(0, str(Path.cwd() / 'scripts'))
 from kernel_target import TRIPLE
 
 module = Path(sys.argv[1]).resolve()
