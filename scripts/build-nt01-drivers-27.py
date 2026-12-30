@@ -184,12 +184,12 @@ void nt01_interaction_hint(uint64_t now);
 static uint32_t nt01ProbeParAttr(uintptr_t va) {
     uint64_t daif = 0ull, par = 1ull;
     __asm__ volatile(
-        "mrs %0, daif\n\t"
-        "msr daifset, #2\n\t"
-        "at s1e1w, %2\n\t"
-        "isb\n\t"
-        "mrs %1, par_el1\n\t"
-        "msr daif, %0\n\t"
+        "mrs %0, daif\\n\\t"
+        "msr daifset, #2\\n\\t"
+        "at s1e1w, %2\\n\\t"
+        "isb\\n\\t"
+        "mrs %1, par_el1\\n\\t"
+        "msr daif, %0\\n\\t"
         : "=&r"(daif), "=&r"(par)
         : "r"(va)
         : "memory");
