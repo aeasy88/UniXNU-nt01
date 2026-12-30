@@ -1360,8 +1360,10 @@ extern "C" uint64_t native_legacy_surface_allocation(OSObject *surface) {
     # globals, and returns freestanding arm64 kernel objects for this archive.
     ath_dir = OUT / 'ath12k'
     ath_dir.mkdir(exist_ok=True)
-    ath_result = run(['python3', ROOT / 'scripts/build-nt01-ath12k-wifi.py',
-                      ROOT / 'drivers/Ath12kWifi', ath_dir], text=True)
+    # ROOT is the pinned UniXNU core checkout during CI; the Ath12k submodule
+    # and this device builder live under DEVICE (the checked-out NT01 tree).
+    ath_result = run(['python3', DEVICE / 'scripts/build-nt01-ath12k-wifi.py',
+                      DEVICE / 'drivers/Ath12kWifi', ath_dir], text=True)
     ath_objects = []
     for line in ath_result.splitlines():
         if line.startswith('OBJ '):

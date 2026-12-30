@@ -681,7 +681,8 @@ class TestNt01Drivers(unittest.TestCase):
         for tok in ('NT01_WIFI_FIRMWARE_PREFIX', 'nt01_wifi_bdf', 'build-supplicant.py', '-Dsheng', '-ien0'):
             self.assertIn(tok, wifi_builder)
         driver_builder = (SCRIPTS / 'build-nt01-drivers-27.py').read_text(encoding='utf-8')
-        for tok in ('build-nt01-ath12k-wifi.py', 'Ath12k object missing', 'WifiNet.cpp'):
+        for tok in ('DEVICE / \'scripts/build-nt01-ath12k-wifi.py\'', 'DEVICE / \'drivers/Ath12kWifi\'',
+                    'Ath12k object missing', 'WifiNet.cpp'):
             self.assertIn(tok, driver_builder)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
