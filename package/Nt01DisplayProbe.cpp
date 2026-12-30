@@ -48,6 +48,8 @@ extern "C" void nt01_touch_probe(void);
 extern "C" void nt01_wifi_probe(void);
 extern "C" void nt01_bluetooth_probe(void);
 extern "C" void nt01_usb_probe(void);
+extern "C" void nt01_adsp_prepare(void);
+extern "C" void nt01_adsp_probe(void);
 extern "C" void nt01_battery_probe(void);
 extern "C" void nt01_audio_probe(void);
 extern "C" void nt01_buttons_probe(void);
@@ -75,6 +77,9 @@ extern volatile uint32_t nt01_gpu_cur_level;
 extern volatile uint32_t nt01_gpu_cur_mhz;
 extern volatile uint32_t nt01_gpu_dcvs_changes;
 extern volatile uint32_t nt01_usb_stats[6];
+extern volatile uint32_t nt01_wifi_stats[16];
+extern volatile int32_t nt01_adsp_stats[16];
+extern volatile int32_t nt01_battery_stats[16];
 extern volatile int32_t native_buttons_stats[10];
 extern int32_t nt01_thermal_cpu_max_deci_c(void);
 extern int32_t nt01_thermal_gpu_deci_c(void);
@@ -97,7 +102,7 @@ unsigned ticksToUs(uint64_t ticks) {
 }
 
 int perfDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
-    char buf[320];
+    char buf[448];
     const unsigned ma = __atomic_load_n(&nt01_gop_par_attr, __ATOMIC_RELAXED) & 0xffu;
     const unsigned flUs = ticksToUs(__atomic_load_n(&nt01_flush_last_ticks, __ATOMIC_RELAXED));
     const unsigned cpUs = ticksToUs(__atomic_load_n(&native_legacy_copy_last, __ATOMIC_RELAXED));
@@ -113,7 +118,8 @@ int perfDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
     snprintf(buf, sizeof(buf),
              "MA=%02X FL=%uus CP=%uus MAX=%uus KB=%u FMT=%u XFER=%u COPYN=%llu "
              "GPU=%uMHz(L%u,D%u) CPU=%u/%u/%u/%u T=%d/%d "
-             "USB=%u/%08X/%08X/%08X/%08X PWR=%d SLP=%u",
+             "USB=%u/%08X/%08X/%08X/%08X PWR=%d SLP=%u "
+             "AD=%d BT=%d%%/%dmA/U%d WF=%u/%08X/E%X",
              ma, flUs, cpUs, maxUs, kb, fmt, xfer, copyN,
              static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_mhz, __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_level, __ATOMIC_RELAXED)),
@@ -129,7 +135,14 @@ int perfDiagSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
              static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[3], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[4], __ATOMIC_RELAXED)),
              static_cast<int>(__atomic_load_n(&native_buttons_stats[6], __ATOMIC_RELAXED)),
-             static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_RELAXED)));
+             static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_adsp_stats[0], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[0], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[2], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[4], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_wifi_stats[0], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_wifi_stats[4], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_wifi_stats[14], __ATOMIC_RELAXED)));
     return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
 }
 
@@ -575,7 +588,9 @@ void native_legacy_display_late_probe(void) {
     nt01_wifi_probe();
     nt01_bluetooth_probe();
     nt01_usb_probe();
+    nt01_adsp_prepare();
     nt01_battery_probe();
+    nt01_adsp_probe();
     nt01_audio_probe();
     nt01_buttons_probe();
     nt01_backlight_probe();

@@ -445,9 +445,22 @@ int lineAudit(uint64_t pa, size_t bytes, uint32_t *dirty, uint32_t *stale) {
 
 struct ScmRes { int64_t a0; uint64_t a1; };
 
+IOLock *getScmLock() {
+    IOLock *cur = __atomic_load_n(&gScmLock, __ATOMIC_ACQUIRE);
+    if (cur) return cur;
+    IOLock *created = IOLockAlloc();
+    if (!created) return nullptr;
+    if (__atomic_compare_exchange_n(&gScmLock, &cur, created, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return created;
+    }
+    IOLockFree(created);
+    return cur;
+}
+
 ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3 = 0) {
     uint64_t first = fn, a6 = 0;
-    if (gScmLock) IOLockLock(gScmLock);
+    IOLock *lock = getScmLock();
+    if (lock) IOLockLock(lock);
     for (unsigned resume = 0, busy = 0; resume < 10000u;) {
         register uint64_t x0 asm("x0") = first;
         register uint64_t x1 asm("x1") = arginfo;
@@ -470,15 +483,15 @@ ScmRes scmCall(uint64_t fn, uint64_t arginfo, uint64_t p0, uint64_t p1, uint64_t
         if (static_cast<int64_t>(x0) == -12 && busy++ < 20u) {
             first = fn;
             a6 = 0;
-            if (gScmLock) IOLockUnlock(gScmLock);
+            if (lock) IOLockUnlock(lock);
             IOSleep(30);
-            if (gScmLock) IOLockLock(gScmLock);
+            if (lock) IOLockLock(lock);
             continue;
         }
-        if (gScmLock) IOLockUnlock(gScmLock);
+        if (lock) IOLockUnlock(lock);
         return ScmRes{static_cast<int64_t>(x0), x1};
     }
-    if (gScmLock) IOLockUnlock(gScmLock);
+    if (lock) IOLockUnlock(lock);
     return ScmRes{-1000, 0};
 }
 
@@ -1229,7 +1242,7 @@ void gpuWorker(void *arg, wait_result_t) {
         finishGpuWorker();
     }
 
-    gScmLock = IOLockAlloc();
+    (void)getScmLock();
     unsigned have = 0;
     for (unsigned w = 0; w < 5u; ++w) {
         IODeviceMemory *m = IODeviceMemory::withRange(kBoardPhys[w], kBoardLen[w]);
@@ -1443,6 +1456,14 @@ void gpuWorker(void *arg, wait_result_t) {
 }
 
 }  // namespace
+
+extern "C" void nt01_scm_lock(void) {
+    if (IOLock *lock = getScmLock()) IOLockLock(lock);
+}
+
+extern "C" void nt01_scm_unlock(void) {
+    if (IOLock *lock = __atomic_load_n(&gScmLock, __ATOMIC_ACQUIRE)) IOLockUnlock(lock);
+}
 
 extern "C" void nt01_gpu_dump_diag(const char *tag) {
     const char *label = tag ? tag : "diag";

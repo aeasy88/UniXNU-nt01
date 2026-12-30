@@ -175,16 +175,46 @@
 // Wi-Fi 7 & Bluetooth (WCN7850 kiwi_v2, PCIe 17cb:1107)
 #define NT01_PCIE0_PARF_BASE         0x01c00000ULL
 #define NT01_PCIE0_SIZE              0x00004000ULL
+#define NT01_PCIE0_PHY_BASE          0x01c06000ULL
+#define NT01_PCIE0_PHY_SIZE          0x00002000ULL
+#define NT01_PCIE0_DBI_BASE          0x60000000ULL
+#define NT01_PCIE0_IATU_BASE         0x60001000ULL
+#define NT01_PCIE0_CFG_BASE          0x60100000ULL
+#define NT01_PCIE0_BAR0_BASE         0x60400000ULL
+#define NT01_PCIE0_BAR0_SIZE         0x00200000ULL
+#define NT01_PCIE0_SLV_SPACE         0x04000000u
+#define NT01_PCIE0_TCSR_CLKREF_OFF   0x100u
+#define NT01_PCIE0_PERST_GPIO        94u
+#define NT01_PCIE0_CLKREQ_GPIO       95u
+#define NT01_PCIE0_WAKE_GPIO         96u
+#define NT01_PCIE0_SID_ROOT          0x1400u
+#define NT01_PCIE0_SID_RADIO         0x1401u
 #define NT01_WLAN_VENDOR_ID          0x17cbu
 #define NT01_WLAN_DEVICE_ID          0x1107u
 #define NT01_WLAN_RESET_GPIO         16u            // 0x10
 #define NT01_BT_RESET_GPIO           17u            // 0x11
 #define NT01_BT_SW_CTRL_GPIO         18u            // 0x12
+#define NT01_WLAN_SW_CTRL_GPIO       19u            // 0x13
 #define NT01_BT_UART_BASE            0x00898000ULL
 #define NT01_BT_QUP2_WRAP_BASE       0x008c0000ULL
 #define NT01_BT_UART_SPI             461u           // 0x1cd
 #define NT01_BT_WAKE_GPIO            27u            // 0x1b
 #define NT01_BT_UART_BAUD            3200000u
+
+// ADSP / SMEM / IPCC / AOSS QMP (SM8650 deltas vs SM8550: IPCC 0x00406000, carveouts 0x9de80000/0x9df00000)
+#define NT01_SMEM_BASE               0x81d00000ULL
+#define NT01_SMEM_SIZE               0x00200000ULL
+#define NT01_TCSR_MUTEX3_BASE        0x01f43000ULL
+#define NT01_IPCC_BASE               0x00406000ULL
+#define NT01_IPCC_SPI                229u
+#define NT01_AOSS_QMP_BASE           0x0c300000ULL
+#define NT01_AOSS_QMP_SIZE           0x00000400ULL
+#define NT01_ADSP_DTB_BASE           0x9de80000ULL
+#define NT01_ADSP_DTB_SIZE           0x00080000ULL
+#define NT01_ADSP_SLPI_BASE          0x9df00000ULL
+#define NT01_ADSP_SLPI_SIZE          0x04080000ULL
+#define NT01_ADSP_PAS_ID             1u
+#define NT01_ADSP_DTB_PAS_ID         36u
 
 // USB DWC3 OTG / Host (verified from live NT01 DT & SPMI 0-07 eusb2-repeater@fd00)
 #define NT01_DWC3_BASE               0x0a600000ULL

@@ -115,7 +115,9 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertNotIn('nt01-touch-pointer=1', board['payload']['kernel_args'])
         self.assertIn('backlight=1', board['payload']['kernel_args'])
         self.assertIn('buttons=1', board['payload']['kernel_args'])
-        self.assertIn('usb=3', board['payload']['kernel_args'])
+        self.assertIn('usb=2', board['payload']['kernel_args'])
+        self.assertIn('adsp=2', board['payload']['kernel_args'])
+        self.assertIn('wifi=2', board['payload']['kernel_args'])
         self.assertIn('cpufreq=4', board['payload']['kernel_args'])
         self.assertIn('thermal=1', board['payload']['kernel_args'])
         self.assertIn('aks-screen-lock=0', board['payload']['kernel_args'])
@@ -347,8 +349,7 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('kTouchEventReadBytes', touch)
         self.assertIn('reportBuf', touch)
         self.assertIn('consumeIrqEdge', touch)
-        self.assertIn('MA=%02X FL=%u CP=%u KB=%u', touch)
-        self.assertIn('T23 TCH', touch)
+        self.assertIn('T24 TCH', touch)
         self.assertNotIn('if (!rawLatched && !irqLow', touch)
 
         stubs = (PKG / 'Nt01OptionalStubs.cpp').read_text(encoding='utf-8')
@@ -537,8 +538,8 @@ class TestNt01Drivers(unittest.TestCase):
 
         touch = (PKG / 'Nt01TouchProbe.cpp').read_text(encoding='utf-8')
         self.assertIn('nt01_hid_pulse_wake', touch)
-        self.assertIn('T23 TCH', touch)
-        self.assertIn('U=%u/%X CPU=%u/%u G=%u T=%d', touch)
+        self.assertIn('T24 TCH', touch)
+        self.assertIn('AD=%d BT=%d%%/%dmA/U%d WF=%u/%04X/E%X USB=%u', touch)
         self.assertIn('kHidWake', touch)
 
         disp = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
@@ -600,6 +601,57 @@ class TestNt01Drivers(unittest.TestCase):
         self.assertIn('buildXdciVtable', usb)
         self.assertIn('Nt01UsbDeviceNub', usb)
         self.assertIn('gUsbMode == 3u', usb)
+
+    def test_test24_adsp_charging_usb_and_wifi_pcie(self) -> None:
+        hw = (PKG / 'Nt01Hardware.h').read_text(encoding='utf-8')
+        for tok in (
+            'NT01_IPCC_BASE               0x00406000ULL',
+            'NT01_ADSP_DTB_BASE           0x9de80000ULL',
+            'NT01_ADSP_SLPI_BASE          0x9df00000ULL',
+            'NT01_PCIE0_PHY_BASE          0x01c06000ULL',
+            'NT01_PCIE0_BAR0_BASE         0x60400000ULL',
+        ):
+            self.assertIn(tok, hw)
+
+        scm = (PKG / 'QcomScm.h').read_text(encoding='utf-8')
+        self.assertIn('QCOM_SCM_WAITQ_WAKE', scm)
+
+        adsp = (PKG / 'Nt01AdspProbe.cpp').read_text(encoding='utf-8')
+        self.assertLess(adsp.index('#include <sys/sysctl.h>'), adsp.index('#include <kern/thread.h>'))
+        for tok in ('nt01_rpmh_tcs2_lock', 'nt01_rpmh_irq_update', 'nt01_scm_lock', 'QCOM_SCM_WAITQ_WAKE', 'nt01_adsp_diag'):
+            self.assertIn(tok, adsp)
+
+        gpu = (PKG / 'Nt01GpuProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_scm_lock(void)', gpu)
+        self.assertIn('nt01_scm_unlock(void)', gpu)
+
+        usb = (PKG / 'Nt01UsbProbe.cpp').read_text(encoding='utf-8')
+        self.assertIn('nt01_rpmh_tcs2_lock()', usb)
+        self.assertIn('nt01_rpmh_irq_update(', usb)
+
+        batt = (PKG / 'Nt01BatteryProbe.cpp').read_text(encoding='utf-8')
+        self.assertLess(batt.index('#include <sys/sysctl.h>'), batt.index('#include <kern/thread.h>'))
+        for tok in ('PMIC_RTR_ADSP_APPS', 'nt01_adsp_channel', 'nt01_battery_diag'):
+            self.assertIn(tok, batt)
+
+        prof = (PKG / 'Nt01WifiPcieProfile.h').read_text(encoding='utf-8')
+        for rail in ('"ldob15"', '"ldoc3"', '"smpi4"', '"smpc2"', '"smpc3"', '"smpc6"', '"smpc1"'):
+            self.assertIn(rail, prof)
+        phy_entries = re.findall(r'\{0x[0-9a-f]+u, 0x[0-9a-f]+u, \d+u\},', prof)
+        self.assertEqual(len(phy_entries), 114)
+
+        wifi = (PKG / 'Nt01WifiProbe.cpp').read_text(encoding='utf-8')
+        self.assertLess(wifi.index('#include <sys/sysctl.h>'), wifi.index('#include <kern/thread.h>'))
+        for tok in ('nt01_rpmh_tcs2_lock', 'nt01_gcc_vote_lock', 'kNt01Pcie0PhySeq', 'nt01_wifi_diag'):
+            self.assertIn(tok, wifi)
+
+        disp = (PKG / 'Nt01DisplayProbe.cpp').read_text(encoding='utf-8')
+        self.assertLess(disp.index('nt01_adsp_prepare();'), disp.index('nt01_battery_probe();'))
+        self.assertLess(disp.index('nt01_battery_probe();'), disp.index('nt01_adsp_probe();'))
+
+        rt = (SCRIPTS / 'build-nt01-boot-runtime.py').read_text(encoding='utf-8')
+        for tok in ('kern.nt01_adsp_diag', 'kern.nt01_battery_diag', 'kern.nt01_wifi_diag'):
+            self.assertIn(tok, rt)
 
     def test_xnu_patches_have_valid_unified_hunks(self) -> None:
         patch_dir = REPO / 'patches/xnu'

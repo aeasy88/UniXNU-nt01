@@ -63,6 +63,9 @@ extern volatile uint64_t nt01_flush_last_ticks;
 extern volatile uint32_t nt01_gop_par_attr;
 extern volatile uint32_t nt01_copy_kb_last;
 extern volatile uint32_t nt01_usb_stats[6];
+extern volatile uint32_t nt01_wifi_stats[16];
+extern volatile int32_t nt01_adsp_stats[16];
+extern volatile int32_t nt01_battery_stats[16];
 extern int32_t nt01_thermal_cpu_max_deci_c(void);
 
 volatile uint32_t native_touch_stage_req;
@@ -1544,7 +1547,7 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
     const unsigned copyMs = static_cast<unsigned>((copyNs + 500000ULL) / 1000000ULL);
     const unsigned flushMs = static_cast<unsigned>((flushNs + 500000ULL) / 1000000ULL);
     snprintf(l1, 128,
-             "T23 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
+             "T24 TCH ST=%u E=%d SPI=%u F=%d ID=%02X%02X%02X%02X%02X%02X FW=%02X B=%X DL=%d/A%u/S%u/C%02X/R%02X%02X",
              static_cast<unsigned>(native_touch_step), static_cast<int>(native_touch_error),
              static_cast<unsigned>(nt01_touch_spi_mode), gGeniFuseDisabled,
              gChip.id[0], gChip.id[1], gChip.id[2], gChip.id[3], gChip.id[4], gChip.id[5],
@@ -1561,17 +1564,18 @@ extern "C" void nt01_diag_fill_lines(char l1[128], char l2[128], char l3[128]) {
              gTouchSlot.ready ? 1 : 0, gPenSlot.ready ? 1 : 0, gPointerSlot.ready ? 1 : 0,
              cl, static_cast<int>(native_touch_last_x), static_cast<int>(native_touch_last_y));
     snprintf(l3, 128,
-             "MA=%02X FL=%u CP=%u KB=%u BL=%d/%d PWR=%d SLP=%u U=%u/%X CPU=%u/%u G=%u T=%d",
-             static_cast<unsigned>(__atomic_load_n(&nt01_gop_par_attr, __ATOMIC_RELAXED) & 0xffu),
-             flushMs, copyMs,
-             static_cast<unsigned>(__atomic_load_n(&nt01_copy_kb_last, __ATOMIC_RELAXED)),
+             "AD=%d BT=%d%%/%dmA/U%d WF=%u/%04X/E%X USB=%u BL=%d/%d PWR=%d C=%u G=%u T=%d",
+             static_cast<int>(__atomic_load_n(&nt01_adsp_stats[0], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[0], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[2], __ATOMIC_RELAXED)),
+             static_cast<int>(__atomic_load_n(&nt01_battery_stats[4], __ATOMIC_RELAXED)),
+             static_cast<unsigned>(__atomic_load_n(&nt01_wifi_stats[0], __ATOMIC_RELAXED)),
+             static_cast<unsigned>((__atomic_load_n(&nt01_wifi_stats[4], __ATOMIC_RELAXED) >> 16) & 0xffffu),
+             static_cast<unsigned>(__atomic_load_n(&nt01_wifi_stats[14], __ATOMIC_RELAXED) & 0xffu),
+             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[0], __ATOMIC_RELAXED)),
              static_cast<int>(nt01_backlight_stats[0]), static_cast<int>(nt01_backlight_stats[11]),
              static_cast<int>(native_buttons_stats[6]),
-             static_cast<unsigned>(__atomic_load_n(&nt01_display_sleep_state, __ATOMIC_ACQUIRE)),
-             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[0], __ATOMIC_RELAXED)),
-             static_cast<unsigned>(__atomic_load_n(&nt01_usb_stats[4], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[2], __ATOMIC_RELAXED)),
-             static_cast<unsigned>(__atomic_load_n(&nt01_cpufreq_voted_mhz[3], __ATOMIC_RELAXED)),
              static_cast<unsigned>(__atomic_load_n(&nt01_gpu_cur_mhz, __ATOMIC_RELAXED)),
              cpuC);
 }

@@ -187,6 +187,8 @@ timeout = 3
 # low-latency touch + CPU interaction boost, and one-shot boot wake.
 # Test 21 adds aks-screen-lock=0 and hardens SPMI dsb sy + Power button debounce.
 # Test 23 switches usb=3 (AppleUSBXDCI Device mode; usb=2 remains available for Host mode).
+# Test 24 restores usb=2 Host mode (macOS 27.3 has no lockdownd), boots ADSP from modem_a
+# for PMIC GLINK real battery/charging (adsp=2), and trains WCN7850 PCIe0 link (wifi=2).
 kernel_args = [
   "serial=3",
   "debug=0x14e",
@@ -233,7 +235,9 @@ kernel_args = [
   "touch=4",
   "backlight=1",
   "buttons=1",
-  "usb=3",
+  "usb=2",
+  "adsp=2",
+  "wifi=2",
   "battery=1",
   "cpufreq=4",
   "thermal=1",

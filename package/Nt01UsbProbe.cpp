@@ -45,6 +45,8 @@ extern "C" {
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
                            uint32_t *out_flags, uint64_t *out_token);
 IOReturn armcpu_spi_mask(uint32_t intid, bool masked);
+IOLock *nt01_rpmh_tcs2_lock(void);
+uint32_t nt01_rpmh_irq_update(uintptr_t address, uint32_t mask, uint32_t value);
 extern void nt01_usb_meta_init(void) __asm__("__GLOBAL__sub_I_Nt01UsbProbe.cpp");
 volatile uint32_t nt01_usb_stats[6];
 }
@@ -113,20 +115,51 @@ bool usbPowerRails(void) {
             memcpy(db + i, &w, 4u);
         }
         const QcomRscLayout layout = qcom_rsc_layout(rsc.va[0]);
-        auto send = [&](uint32_t address, uint32_t value) {
+        auto send = [&](uint32_t address, uint32_t value) -> bool {
+            IOLock *lock = nt01_rpmh_tcs2_lock();
+            if (!lock) return false;
+            IOLockLock(lock);
+            const uint32_t bit = 1u << NT01_RPMH_SHARED_TCS;
+            const uint32_t own = NT01_RPMH_RSC_TCS_OFFSET + NT01_RPMH_SHARED_TCS * layout.tcs_stride;
+            const uintptr_t tcsVa = reinterpret_cast<uintptr_t>(rsc.va) + NT01_RPMH_RSC_TCS_OFFSET;
             QcomRpmhWrite writes[16];
             const unsigned n = qcom_rpmh_active_request(
                 &layout, NT01_RPMH_SHARED_TCS, &address, &value, 1u, writes, 16u);
-            for (unsigned i = 0u; i < n; ++i) {
+            const uint32_t waitMask = rsc.va[(own + layout.wait_for_cmpl) / 4u];
+            if (!n || waitMask == UINT32_MAX ||
+                (rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + layout.irq_status) / 4u] & bit) ||
+                rsc.va[(own + layout.status) / 4u] != 1u) {
+                IOLockUnlock(lock);
+                return false;
+            }
+            if (nt01_rpmh_irq_update(tcsVa, bit, bit) == UINT32_MAX) {
+                IOLockUnlock(lock);
+                return false;
+            }
+            for (unsigned i = 0u; i + 1u < n; ++i) {
                 rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + writes[i].offset) / 4u] = writes[i].value;
             }
+            rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + writes[n - 1u].offset) / 4u] = writes[n - 1u].value;
             dsb();
-            IOSleep(2);
+            bool done = false;
+            for (unsigned i = 0u; i < 2000u; ++i) {
+                if ((rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + layout.irq_status) / 4u] & bit) &&
+                    rsc.va[(own + layout.status) / 4u] == 1u) {
+                    done = true;
+                    break;
+                }
+                IODelay(10);
+            }
+            rsc.va[(own + layout.control) / 4u] = 1u << 16u;
             const unsigned m = qcom_rpmh_finish(&layout, NT01_RPMH_SHARED_TCS, writes, 16u);
             for (unsigned i = 0u; i < m; ++i) {
                 rsc.va[(NT01_RPMH_RSC_TCS_OFFSET + writes[i].offset) / 4u] = writes[i].value;
             }
+            rsc.va[(own + layout.wait_for_cmpl) / 4u] = 0u;
             dsb();
+            (void)nt01_rpmh_irq_update(tcsVa, bit, 0u);
+            IOLockUnlock(lock);
+            return done;
         };
         static const struct { const char *name; uint32_t mv; } kRails[] = {
             {"ldoi1", 880u},
@@ -142,13 +175,18 @@ bool usbPowerRails(void) {
                 ok = false;
                 break;
             }
-            send(res.address + 8u, 7u);
-            send(res.address, kRails[i].mv);
-            send(res.address + 4u, 1u);
+            if (!send(res.address + 8u, 7u) || !send(res.address, kRails[i].mv) || !send(res.address + 4u, 1u)) {
+                IOLog("NT01 USB: RPMh vote timeout for %s\n", kRails[i].name);
+                ok = false;
+                break;
+            }
         }
         QcomRpmhResource xo = {};
         if (ok && qcom_cmd_db_find(db, NT01_CMD_DB_SIZE, "xo.lvl", &xo) == QcomRpmhOk) {
-            send(xo.address, 3u);
+            if (!send(xo.address, 3u)) {
+                IOLog("NT01 USB: RPMh xo.lvl timeout\n");
+                ok = false;
+            }
         } else if (ok) {
             IOLog("NT01 USB: cmd-db missing xo.lvl\n");
             ok = false;
@@ -159,8 +197,7 @@ bool usbPowerRails(void) {
             sn2.unit && sn2.width) {
             const uint64_t x = (((2500000ULL * sn2.width + 15ULL) / 16ULL) * 1000ULL + sn2.unit - 1ULL) / sn2.unit;
             const uint32_t vote = x < 1ULL ? 1u : (x > 0x3fffULL ? 0x3fffu : static_cast<uint32_t>(x));
-            send(sn2.address, (1u << 30) | (1u << 29) | (vote << 14) | vote);
-            sn2Ok = true;
+            sn2Ok = send(sn2.address, (1u << 30) | (1u << 29) | (vote << 14) | vote);
         }
         IOLog("NT01 USB: RPMh rails ok=%u sn2=%u\n", ok ? 1u : 0u, sn2Ok ? 1u : 0u);
     }
