@@ -44,6 +44,10 @@ extern "C" unsigned boot_cpu_kick(char *out, unsigned size) {
     if (out && size) out[0] = '\0';
     return 0;
 }
+// Optional integrations are not present in the NT01 driver archive. Keep the
+// Wi-Fi power-policy and AWDL paths linkable when those integrations are absent.
+extern "C" void nt01_wifi_awdl_radio_power(int) {}
+extern "C" void nt01_backlight_policy_refresh(void) {}
 
 namespace {
 struct Mmio { IOMemoryMap *map = nullptr; volatile uint32_t *va = nullptr; };
